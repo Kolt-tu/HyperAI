@@ -1,0 +1,33 @@
+# 真实配置文件（含 API Key、数据库密码、内部 Token，严禁入库）
+**/dev.config.yaml
+**/dev.kw.config.yaml
+**/prod.config.yaml
+!*.example.yaml
+
+# 运行时数据、日志、PID、持久化文件
+runtime/
+logs/
+*.log
+*.pid
+*.aof
+*.rdb
+
+# 编译产物与二进制文件
+bin/
+dist/
+*.exe
+*.out
+*.o
+*.a
+*.so
+kvstore/kvstore
+
+# Python / Node / IDE 临时文件
+.venv/
+venv/
+__pycache__/
+*.pyc
+node_modules/
+.vscode/
+.idea/
+.DS_Store
