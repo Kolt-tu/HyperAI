@@ -1,0 +1,18 @@
+# 编译产物
+kvstore
+Testcase
+echo_client
+echo_server
+hiredis_test
+submodule/core/*.o
+submodule/libntyco.a
+*.o
+
+# 运行时持久化与日志数据
+*.rdb
+*.aof
+*.tmp
+journal.txt
+snapshot.txt
+*.log
+/ebpf_sync
