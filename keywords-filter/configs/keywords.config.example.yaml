@@ -1,0 +1,7 @@
+server:
+  ip: 127.0.0.1
+  port: 50054
+  accessToken: "REPLACE_WITH_YOUR_INTERNAL_TOKEN"
+log:
+  level: "info"
+  logPath: "runtime/logs/keywords.log"
