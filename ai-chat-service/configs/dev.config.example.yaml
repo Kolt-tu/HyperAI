@@ -43,10 +43,6 @@ dependOn:
     address: "http://127.0.0.1:3002"
 vectorDB:
   url: ""
-  username: ""
-  pwd: ""
-  database: ""
+  token: ""
+  collection: "chat_records"
   timeout: 10
-  maxIdleConnPerHost: 10
-  readConsistency: "eventualConsistency"
-  idleConnTimeout: 60

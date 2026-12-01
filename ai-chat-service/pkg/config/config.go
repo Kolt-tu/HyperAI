@@ -61,15 +61,13 @@ type Config struct {
 		}
 	}
 	VectorDB struct {
-		Url                string
-		Username           string
-		Pwd                string
-		Database           string
-		Timeout            int
-		MaxIdleConnPerHost int
-		ReadConsistency    string
-		IdleConnTimeout    int
-	}
+		Url        string `mapstructure:"url"`
+		Token      string `mapstructure:"token"`
+		Username   string `mapstructure:"username"`
+		Pwd        string `mapstructure:"pwd"`
+		Collection string `mapstructure:"collection"`
+		Timeout    int    `mapstructure:"timeout"`
+	} `mapstructure:"vectorDB"`
 }
 
 var conf *Config
