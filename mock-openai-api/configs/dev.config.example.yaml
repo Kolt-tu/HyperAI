@@ -1,0 +1,6 @@
+http:
+  host: "127.0.0.1"
+  port: 8083
+  access_token: "REPLACE_WITH_YOUR_MOCK_KEY"
+  mode: "debug"
+
