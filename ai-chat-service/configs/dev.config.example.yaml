@@ -1,0 +1,52 @@
+server:
+  ip: 127.0.0.1
+  port: 50055
+  accessToken: "REPLACE_WITH_CHAT_SERVICE_TOKEN"
+log:
+  level: "info"
+  logPath: "runtime/logs/chat-service.log"
+chat:
+  api_key: "sk-mock-local-2026"
+  base_url: "http://127.0.0.1:8083/v1"
+  proxy_url: ""
+  model: "deepseek-flash"
+  max_tokens: 4096
+  temperature: 0.8
+  top_p: 0.9
+  presence_penalty: 0
+  frequency_penalty: 0
+  bot_desc: "你是一个专业的 AI 助手，请用清晰、简洁的中文回答用户问题。"
+  min_response_tokens: 2048
+  context_ttl: 1800
+  context_len: 4
+redis:
+  host: "127.0.0.1"
+  port: 6379
+  pwd: ""
+mysql:
+  dsn: "root:123456@tcp(127.0.0.1:3306)/ai_chat?collation=utf8mb4_unicode_ci&charset=utf8mb4"
+  maxLifeTime: 3600
+  maxOpenConn: 10
+  maxIdleConn: 10
+kvstore:
+  host: "127.0.0.1"
+  port: 2000
+  enable_cache: true
+dependOn:
+  sensitive:
+    address: "127.0.0.1:50053"
+    accessToken: "aichat-local-dev-token-2026"
+  keywords:
+    address: "127.0.0.1:50054"
+    accessToken: "aichat-local-dev-token-2026"
+  tokenizer:
+    address: "http://127.0.0.1:3002"
+vectorDB:
+  url: ""
+  username: ""
+  pwd: ""
+  database: ""
+  timeout: 10
+  maxIdleConnPerHost: 10
+  readConsistency: "eventualConsistency"
+  idleConnTimeout: 60

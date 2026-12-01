@@ -1,0 +1,279 @@
+package server
+
+import (
+	chat_context "ai-chat-service/chat-server/chat-context"
+	"ai-chat-service/pkg/config"
+	"ai-chat-service/pkg/log"
+	"ai-chat-service/pkg/zerror"
+	"ai-chat-service/proto"
+	"ai-chat-service/services"
+	keywords_filter "ai-chat-service/services/keywords-filter"
+	keywords_proto "ai-chat-service/services/keywords-filter/proto"
+	"ai-chat-service/services/tokenizer"
+	"context"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sashabaranov/go-openai"
+)
+
+const ChatPrimedTokens = 2
+
+type openaiConf struct {
+	ApiKey            string
+	BaseUrl           string
+	ProxyUrl          string
+	Model             string
+	MaxTokens         int
+	Temperature       float32
+	TopP              float32
+	PresencePenalty   float32
+	FrequencyPenalty  float32
+	BotDesc           string
+	ContextTTL        int
+	ContextLen        int
+	MinResponseTokens int
+}
+
+type app struct {
+	openaiConf   *openaiConf
+	contextCache chat_context.ContextCache
+}
+
+func (s *chatService) newApp(in *proto.ChatCompletionRequest, contextCache chat_context.ContextCache) *app {
+	conf := &openaiConf{
+		ApiKey:            s.config.Chat.ApiKey,
+		BaseUrl:           s.config.Chat.BaseUrl,
+		ProxyUrl:          s.config.Chat.ProxyUrl,
+		Model:             s.config.Chat.Model,
+		MaxTokens:         s.config.Chat.MaxTokens,
+		Temperature:       s.config.Chat.Temperature,
+		TopP:              s.config.Chat.TopP,
+		PresencePenalty:   s.config.Chat.PresencePenalty,
+		FrequencyPenalty:  s.config.Chat.FrequencyPenalty,
+		BotDesc:           s.config.Chat.BotDesc,
+		ContextTTL:        s.config.Chat.ContextTTL,
+		ContextLen:        s.config.Chat.ContextLen,
+		MinResponseTokens: s.config.Chat.MinResponseTokens,
+	}
+	if in.ChatParam != nil {
+		if in.ChatParam.Model != "" {
+			conf.Model = in.ChatParam.Model
+		}
+		if in.ChatParam.TopP != 0 {
+			conf.TopP = in.ChatParam.TopP
+		}
+		if in.ChatParam.FrequencyPenalty != 0 {
+			conf.FrequencyPenalty = in.ChatParam.FrequencyPenalty
+		}
+		if in.ChatParam.PresencePenalty != 0 {
+			conf.PresencePenalty = in.ChatParam.PresencePenalty
+		}
+		if in.ChatParam.Temperature != 0 {
+			conf.Temperature = in.ChatParam.Temperature
+		}
+		if in.ChatParam.BotDesc != "" {
+			conf.BotDesc = in.ChatParam.BotDesc
+		}
+		if in.ChatParam.MaxTokens != 0 {
+			conf.MaxTokens = int(in.ChatParam.MaxTokens)
+		}
+		if in.ChatParam.ContextTTL != 0 {
+			conf.ContextTTL = int(in.ChatParam.ContextTTL)
+		}
+		if in.ChatParam.ContextLen != 0 {
+			conf.ContextLen = int(in.ChatParam.ContextLen)
+		}
+		if in.ChatParam.MinResponseTokens != 0 {
+			conf.MinResponseTokens = int(in.ChatParam.MinResponseTokens)
+		}
+	}
+	return &app{
+		openaiConf:   conf,
+		contextCache: contextCache,
+	}
+}
+
+func (a *app) getOpenaiClient() *openai.Client {
+	cfg := openai.DefaultConfig(a.openaiConf.ApiKey)
+	cfg.BaseURL = a.openaiConf.BaseUrl
+	if a.openaiConf.ProxyUrl != "" {
+		if proxyURL, err := url.Parse(a.openaiConf.ProxyUrl); err != nil {
+			log.Error("invalid chat.proxy_url: ", err)
+		} else {
+			cfg.HTTPClient = &http.Client{
+				Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+			}
+		}
+	}
+	return openai.NewClientWithConfig(cfg)
+}
+
+func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream bool) (req openai.ChatCompletionRequest, tokens, currTokens int, currMessage openai.ChatCompletionMessage, err error) {
+	currMessage = openai.ChatCompletionMessage{
+		Role:    openai.ChatMessageRoleUser,
+		Content: in.Message,
+	}
+	req = openai.ChatCompletionRequest{
+		Model:            a.openaiConf.Model,
+		Messages:         []openai.ChatCompletionMessage{currMessage},
+		MaxTokens:        a.openaiConf.MinResponseTokens,
+		Temperature:      a.openaiConf.Temperature,
+		TopP:             a.openaiConf.TopP,
+		PresencePenalty:  a.openaiConf.PresencePenalty,
+		FrequencyPenalty: a.openaiConf.FrequencyPenalty,
+		Stream:           stream,
+	}
+	contextList := make([]*chat_context.ChatMessage, 0)
+	if in.EnableContext && in.Pid != "" {
+		contextList = a.getContext(in.Pid)
+	}
+	tokens, currTokens, req.Messages, err = a.rebuildMessages(contextList, currMessage)
+	if err != nil {
+		log.Error(err)
+		return
+	}
+	req.MaxTokens = a.openaiConf.MaxTokens - tokens
+	return
+}
+
+func (a *app) rebuildMessages(contextList []*chat_context.ChatMessage, currMessage openai.ChatCompletionMessage) (tokens, currTokens int, messages []openai.ChatCompletionMessage, err error) {
+	var sysMessage openai.ChatCompletionMessage
+	botTokens := 0
+	if a.openaiConf.BotDesc != "" {
+		sysMessage = openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleSystem,
+			Content: a.openaiConf.BotDesc,
+		}
+		botTokens, err = tokenizer.GetTokens(&sysMessage, a.openaiConf.Model)
+		if err != nil {
+			log.Error(err)
+			return
+		}
+	}
+
+	messages = []openai.ChatCompletionMessage{currMessage}
+	currTokens, err = tokenizer.GetTokens(&currMessage, a.openaiConf.Model)
+	if err != nil {
+		log.Error(err)
+		return
+	}
+
+	maxInputBudget := a.openaiConf.MaxTokens - a.openaiConf.MinResponseTokens
+	if currTokens > maxInputBudget-botTokens-ChatPrimedTokens {
+		err = zerror.NewByMsg("请求消息超限")
+		log.Error(err)
+		return
+	}
+
+	tokens = currTokens + botTokens + ChatPrimedTokens
+	for _, item := range contextList {
+		if tokens+item.Tokens+ChatPrimedTokens > maxInputBudget {
+			break
+		}
+		messages = append(messages, item.Message)
+		tokens += item.Tokens + ChatPrimedTokens
+	}
+
+	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
+		messages[i], messages[j] = messages[j], messages[i]
+	}
+	if botTokens > 0 {
+		messages = append([]openai.ChatCompletionMessage{sysMessage}, messages...)
+	}
+	return
+}
+
+func (a *app) getContext(pid string) []*chat_context.ChatMessage {
+	maxLen := a.openaiConf.ContextLen
+	list := make([]*chat_context.ChatMessage, 0, maxLen)
+	key := pid
+	for i := 0; i < maxLen && key != ""; i++ {
+		value, err := a.contextCache.Get(key)
+		if err != nil {
+			log.Error("读取 Redis 上下文失败: ", err)
+			return list
+		}
+		if value == nil {
+			break
+		}
+		list = append(list, value)
+		key = value.PID
+	}
+	return list
+}
+
+func (a *app) sensitive(in *proto.ChatCompletionRequest) (bool, string, error) {
+	pool := keywords_filter.GetSensitiveClientPool()
+	conn := pool.Get()
+	defer pool.Put(conn)
+
+	ctx := services.AppendBearerTokenToContext(context.Background(), config.GetConfig().DependOn.Sensitive.AccessToken)
+	res, err := keywords_proto.NewFilterClient(conn).Validate(ctx, &keywords_proto.FilterReq{Text: in.Message})
+	if err != nil {
+		log.Error("敏感词服务调用失败: ", err)
+		return false, "", err
+	}
+	if !res.Ok {
+		return false, "触发到了知识盲区，请换个问题再问", nil
+	}
+	return true, "", nil
+}
+
+func (a *app) keywords(in *proto.ChatCompletionRequest) []string {
+	pool := keywords_filter.GetKeywordsClientPool()
+	conn := pool.Get()
+	defer pool.Put(conn)
+
+	ctx := services.AppendBearerTokenToContext(context.Background(), config.GetConfig().DependOn.Keywords.AccessToken)
+	res, err := keywords_proto.NewFilterClient(conn).FindAll(ctx, &keywords_proto.FilterReq{Text: in.Message})
+	if err != nil {
+		log.Error("关键词服务调用失败: ", err)
+		return []string{}
+	}
+	return res.Keywords
+}
+
+func (a *app) buildChatCompletionResponse(msg string) *proto.ChatCompletionResponse {
+	return &proto.ChatCompletionResponse{
+		Id:      uuid.New().String(),
+		Object:  "chat.completion",
+		Created: time.Now().Unix(),
+		Model:   a.openaiConf.Model,
+		Choices: []*proto.ChatCompletionChoice{
+			{
+				Index: 0,
+				Message: &proto.ChatCompletionMessage{
+					Role:    openai.ChatMessageRoleAssistant,
+					Content: msg,
+				},
+				FinishReason: "stop",
+			},
+		},
+		Usage: &proto.Usage{},
+	}
+}
+
+func (a *app) buildChatCompletionStreamResponseList(id, msg string) []*proto.ChatCompletionStreamResponse {
+	list := make([]*proto.ChatCompletionStreamResponse, 0)
+	for _, ch := range msg {
+		list = append(list, &proto.ChatCompletionStreamResponse{
+			Id:      id,
+			Object:  "chat.completion.chunk",
+			Created: time.Now().Unix(),
+			Model:   a.openaiConf.Model,
+			Choices: []*proto.ChatCompletionStreamChoice{
+				{
+					Index: 0,
+					Delta: &proto.ChatCompletionStreamChoiceDelta{
+						Role:    openai.ChatMessageRoleAssistant,
+						Content: string(ch),
+					},
+				},
+			},
+		})
+	}
+	return list
+}
