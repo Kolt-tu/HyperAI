@@ -4,6 +4,8 @@
 
 ## 架构概览
 
+![整体架构图](docs/images/overall-architecture.png)
+
 ```text
 Browser (:7080)
   └── ai-chat-backend (Go/Gin 网关: CORS / 令牌桶限流 / octet-stream 流式 / 静态前端 www)
@@ -16,6 +18,16 @@ Browser (:7080)
               ├── Zilliz Cloud    (Milvus 3.0 RESTful V2: 中文 BM25 向量入库与检索)
               └── LLM API         (兼容 OpenAI 协议，支持本地 mock-openai-api :8083)
 ```
+
+<details>
+<summary>点击展开：系统架构图 / 技术架构图 / 业务流程图 / 项目导图</summary>
+
+- **业务流程图**：![业务流程图](docs/images/business-flow.png)
+- **技术架构图**：![技术架构图](docs/images/tech-architecture.png)
+- **系统架构图**：![系统架构图](docs/images/system-architecture.png)
+- **项目规划导图**：![项目导图](docs/images/project-roadmap.jpg)
+
+</details>
 
 ## 核心亮点
 
@@ -35,7 +47,7 @@ Browser (:7080)
 | `kvstore/` | 自研 C 语言内存 KV 存储引擎（`:2000`） |
 | `mock-openai-api/` | 本地调试用模拟大模型 SSE 服务（`:8083`） |
 | `ai-chat-stack/` | Docker Swarm `compose.yaml`、构建脚本与配置模板 |
-| `docs/sql/` | MySQL 建库建表脚本 `create_db.sql` |
+| `docs/` | 架构/流程图（`images/`）、建表 SQL（`sql/`）与 gRPC/Protobuf 参考文档（`reference/`） |
 
 ## 快速部署（Docker Swarm）
 
