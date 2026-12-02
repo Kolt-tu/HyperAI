@@ -1,0 +1,183 @@
+version: "3.8"
+
+services:
+  kvstore:
+    image: aichat/kvstore:1.0.0
+    networks:
+      - ai-chat-net
+    volumes:
+      - kvstore_data:/app/data
+    configs:
+      - source: kvstore-conf-v1
+        target: /app/kvstore.conf
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2000 || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 3s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      restart_policy:
+        condition: on-failure
+
+  tokenizer:
+    image: aichat/tokenizer:1.0.0
+    networks:
+      - ai-chat-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3002/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  sensitive:
+    image: aichat/keywords-filter:1.0.0
+    networks:
+      - ai-chat-net
+    entrypoint: ["./filter-server"]
+    command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
+    configs:
+      - source: sensitive-conf-v1
+        target: /app/config.yaml
+      - source: sensitive-dict-v1
+        target: /app/dict.txt
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50053"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 2s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  keywords:
+    image: aichat/keywords-filter:1.0.0
+    networks:
+      - ai-chat-net
+    entrypoint: ["./filter-server"]
+    command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
+    configs:
+      - source: keywords-conf-v1
+        target: /app/config.yaml
+      - source: keywords-dict-v1
+        target: /app/dict.txt
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50054"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 2s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  ai-chat-service:
+    image: aichat/ai-chat-service:1.0.0
+    networks:
+      - ai-chat-net
+    entrypoint: ["./chat-server"]
+    command: ["-config", "/app/config.yaml"]
+    configs:
+      - source: chat-service-conf-v1
+        target: /app/config.yaml
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50055"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 5s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  ai-chat-backend:
+    image: aichat/ai-chat-backend:1.0.0
+    networks:
+      - ai-chat-net
+    ports:
+      - "7080:7080"
+    entrypoint: ["./chat-backend"]
+    command: ["-config", "/app/config.yaml"]
+    configs:
+      - source: chat-backend-conf-v1
+        target: /app/config.yaml
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7080/api/health"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 3s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+networks:
+  ai-chat-net:
+    driver: overlay
+
+volumes:
+  kvstore_data:
+
+configs:
+  kvstore-conf-v1:
+    file: ./configs/kvstore.conf
+  sensitive-conf-v1:
+    file: ./configs/sensitive.yaml
+  sensitive-dict-v1:
+    file: ../keywords-filter/configs/sensitive-dict.txt
+  keywords-conf-v1:
+    file: ./configs/keywords.yaml
+  keywords-dict-v1:
+    file: ../keywords-filter/configs/keywords-dict.txt
+  chat-service-conf-v1:
+    file: ./configs/ai-chat-service.yaml
+  chat-backend-conf-v1:
+    file: ./configs/ai-chat-backend.yaml

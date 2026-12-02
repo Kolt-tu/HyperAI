@@ -31,3 +31,7 @@ node_modules/
 .vscode/
 .idea/
 .DS_Store
+
+# Docker Swarm 生产配置（含真实密钥，仅提交 *.example.yaml）
+ai-chat-stack/configs/*.yaml
+!ai-chat-stack/configs/*.example.yaml

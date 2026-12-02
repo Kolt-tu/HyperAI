@@ -1,0 +1,6 @@
+bin
+runtime
+logs
+dev.config.yaml
+prod.config.yaml
+*.log

@@ -43,7 +43,7 @@ func main() {
 		mux := http.NewServeMux()
 		mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 		fmt.Println("Prometheus 监控指标已启动: http://127.0.0.1:8080/metrics")
-		if err := http.ListenAndServe("127.0.0.1:8080", mux); err != nil {
+		if err := http.ListenAndServe(":8080", mux); err != nil {
 			log.Error("metrics server error: ", err)
 		}
 	}()
