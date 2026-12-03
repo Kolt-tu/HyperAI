@@ -19,17 +19,13 @@ chat:
   min_response_tokens: 2048
   context_ttl: 1800
   context_len: 4
-# 宿主机 Redis / MySQL 通过 docker_gwbridge 网关 IP（如 172.18.0.1）访问
-redis:
-  host: "172.18.0.1"
-  port: 6379
-  pwd: "REPLACE_WITH_REDIS_PWD"
+# 宿主机仅需 MySQL（经 docker_gwbridge 网关 IP 如 172.18.0.1 访问），已彻底移除外部 Redis！
 mysql:
   dsn: "root:REPLACE_WITH_MYSQL_PWD@tcp(172.18.0.1:3306)/ai_chat?collation=utf8mb4_unicode_ci&charset=utf8mb4"
   maxLifeTime: 3600
   maxOpenConn: 10
   maxIdleConn: 5
-# 容器间通信通过 Swarm overlay 内网 DNS 服务名直连
+# 自研 kvstore 全面取代 Redis（同时承接 1800s TTL 多轮上下文链表 + 永久精确问答缓存）
 kvstore:
   host: "kvstore"
   port: 2000

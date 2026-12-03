@@ -48,7 +48,7 @@ int  dest_kvengine(void);
 #define KVS_MAX_INLINE_LEN  (64 * 1024)          /* 内联命令单行最大 64KB */
 
 /* 普通 SET/GET/DEL/MOD/EXIST 默认引擎：0=array 1=rbtree 2=hash 3=skiptable */
-#define KVS_DEFAULT_ENGINE  0
+#define KVS_DEFAULT_ENGINE  2
 
 /* 全量持久化二进制数据集文件格式定义（保存数据集 + CRC32 校验值） */
 #define KVS_SNAP_MAGIC      "KVSS"
@@ -167,6 +167,7 @@ void  kvs_hash_destroy(kvs_hash_t *hash);
 int   kvs_hash_set(kvs_hash_t *hash, char *key, char *value);
 char *kvs_hash_get(kvs_hash_t *hash, char *key);
 int   kvs_hash_mod(kvs_hash_t *hash, char *key, char *value);
+int   kvs_hash_upsert(kvs_hash_t *hash, char *key, char *value);
 int   kvs_hash_del(kvs_hash_t *hash, char *key);
 int   kvs_hash_exist(kvs_hash_t *hash, char *key);
 #endif

@@ -55,7 +55,7 @@ func (s *chatService) saveTurnContextAsync(in *proto.ChatCompletionRequest, resu
 			log.Error("计算回答 Token 失败: ", err)
 		}
 
-		cache := chat_context.NewRedisCache()
+		cache := chat_context.NewKVStoreCache()
 		defer cache.Close()
 
 		reqID := in.Id
@@ -127,10 +127,10 @@ func (s *chatService) persistQAAsync(question, answer string, currTokens, reqTok
 }
 
 func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompletionRequest) (*proto.ChatCompletionResponse, error) {
-	redisCache := chat_context.NewRedisCache()
-	defer redisCache.Close()
+	ctxCache := chat_context.NewKVStoreCache()
+	defer ctxCache.Close()
 
-	app := s.newApp(in, redisCache)
+	app := s.newApp(in, ctxCache)
 
 	ok, tip, err := app.sensitive(in)
 	if err != nil {
@@ -194,10 +194,10 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 }
 
 func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stream proto.Chat_ChatCompletionStreamServer) error {
-	redisCache := chat_context.NewRedisCache()
-	defer redisCache.Close()
+	ctxCache := chat_context.NewKVStoreCache()
+	defer ctxCache.Close()
 
-	app := s.newApp(in, redisCache)
+	app := s.newApp(in, ctxCache)
 
 	ok, tip, err := app.sensitive(in)
 	if err != nil {

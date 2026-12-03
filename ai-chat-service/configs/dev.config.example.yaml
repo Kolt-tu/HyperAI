@@ -19,10 +19,6 @@ chat:
   min_response_tokens: 2048
   context_ttl: 1800
   context_len: 4
-redis:
-  host: "127.0.0.1"
-  port: 6379
-  pwd: ""
 mysql:
   dsn: "root:123456@tcp(127.0.0.1:3306)/ai_chat?collation=utf8mb4_unicode_ci&charset=utf8mb4"
   maxLifeTime: 3600

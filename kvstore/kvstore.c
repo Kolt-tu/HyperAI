@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/time.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <stdint.h>
@@ -280,6 +281,146 @@ static void rbtree_foreach(rbtree_node *node, kvs_visit_fn fn, void *arg) {
 }
 #endif
 
+
+/* =====================================================================
+ * 二点五、TTL 过期淘汰子系统（惰性删除 + 定期采样回收 + PEXPIREAT 持久化）
+ * ===================================================================== */
+#define KVS_EXPIRE_SLOTS 16384
+
+typedef struct kvs_expire_node {
+    char *key;
+    uint64_t expire_at_ms;
+    struct kvs_expire_node *next;
+} kvs_expire_node_t;
+
+static kvs_expire_node_t *g_expire_table[KVS_EXPIRE_SLOTS];
+static uint64_t g_expire_count = 0;
+static uint32_t g_expire_cursor = 0;
+
+static inline uint64_t kvs_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static inline uint32_t kvs_expire_slot(const char *key) {
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)key; *p; p++) {
+        h ^= *p;
+        h *= 16777619u;
+    }
+    return h & (KVS_EXPIRE_SLOTS - 1);
+}
+
+static void kvs_expire_init(void) {
+    memset(g_expire_table, 0, sizeof(g_expire_table));
+    g_expire_count = 0;
+    g_expire_cursor = 0;
+}
+
+static void kvs_expire_destroy(void) {
+    for (int i = 0; i < KVS_EXPIRE_SLOTS; i++) {
+        kvs_expire_node_t *cur = g_expire_table[i];
+        while (cur) {
+            kvs_expire_node_t *nxt = cur->next;
+            kvs_free(cur->key);
+            kvs_free(cur);
+            cur = nxt;
+        }
+        g_expire_table[i] = NULL;
+    }
+    g_expire_count = 0;
+}
+
+static void kvs_expire_set(const char *key, uint64_t expire_at_ms) {
+    if (!key) return;
+    uint32_t slot = kvs_expire_slot(key);
+    for (kvs_expire_node_t *cur = g_expire_table[slot]; cur; cur = cur->next) {
+        if (strcmp(cur->key, key) == 0) {
+            cur->expire_at_ms = expire_at_ms;
+            return;
+        }
+    }
+    size_t klen = strlen(key);
+    kvs_expire_node_t *node = (kvs_expire_node_t *)kvs_malloc(sizeof(kvs_expire_node_t));
+    if (!node) return;
+    node->key = (char *)kvs_malloc(klen + 1);
+    if (!node->key) {
+        kvs_free(node);
+        return;
+    }
+    memcpy(node->key, key, klen + 1);
+    node->expire_at_ms = expire_at_ms;
+    node->next = g_expire_table[slot];
+    g_expire_table[slot] = node;
+    g_expire_count++;
+}
+
+static int kvs_expire_del(const char *key) {
+    if (!key || g_expire_count == 0) return 0;
+    uint32_t slot = kvs_expire_slot(key);
+    kvs_expire_node_t **pp = &g_expire_table[slot];
+    while (*pp) {
+        if (strcmp((*pp)->key, key) == 0) {
+            kvs_expire_node_t *victim = *pp;
+            *pp = victim->next;
+            kvs_free(victim->key);
+            kvs_free(victim);
+            g_expire_count--;
+            return 1;
+        }
+        pp = &(*pp)->next;
+    }
+    return 0;
+}
+
+static uint64_t kvs_expire_get(const char *key) {
+    if (!key || g_expire_count == 0) return 0;
+    uint32_t slot = kvs_expire_slot(key);
+    for (kvs_expire_node_t *cur = g_expire_table[slot]; cur; cur = cur->next) {
+        if (strcmp(cur->key, key) == 0) return cur->expire_at_ms;
+    }
+    return 0;
+}
+
+static inline int kvs_is_expired_now(const char *key, uint64_t now) {
+    if (g_expire_count == 0) return 0;
+    uint64_t exp = kvs_expire_get(key);
+    return (exp > 0 && now >= exp) ? 1 : 0;
+}
+
+static inline int kvs_expire_check_and_purge(char *key) {
+    if (g_expire_count == 0) return 0;
+    uint64_t exp = kvs_expire_get(key);
+    if (exp == 0 || kvs_now_ms() < exp) return 0;
+    kvs_expire_del(key);
+    g_engines[KVS_DEFAULT_ENGINE].del(key);
+    snap_mark_full_dirty();
+    return 1;
+}
+
+static void kvs_expire_active_sweep(int max_buckets) {
+    if (g_expire_count == 0) return;
+    uint64_t now = kvs_now_ms();
+    for (int i = 0; i < max_buckets && g_expire_count > 0; i++) {
+        uint32_t slot = g_expire_cursor++ & (KVS_EXPIRE_SLOTS - 1);
+        kvs_expire_node_t **pp = &g_expire_table[slot];
+        while (*pp) {
+            if (now >= (*pp)->expire_at_ms) {
+                kvs_expire_node_t *victim = *pp;
+                *pp = victim->next;
+                g_engines[KVS_DEFAULT_ENGINE].del(victim->key);
+                kvs_free(victim->key);
+                kvs_free(victim);
+                g_expire_count--;
+                snap_mark_full_dirty();
+            } else {
+                pp = &(*pp)->next;
+            }
+        }
+    }
+}
+
 void kvs_foreach(kvs_visit_fn fn, void *arg) {
 #if ENABLE_ARRAY
     if (global_array.table) {
@@ -296,7 +437,10 @@ void kvs_foreach(kvs_visit_fn fn, void *arg) {
 #if ENABLE_HASH
     if (global_hash.nodes) {
         for (int i = 0; i < global_hash.max_slots; i++) {
-            for (hashnode_t *node = global_hash.nodes[i]; node; node = node->next) fn("HSET", node->key, node->value, arg);
+            uint64_t _now = g_expire_count ? kvs_now_ms() : 0;
+            for (hashnode_t *node = global_hash.nodes[i]; node; node = node->next) {
+                if (!kvs_is_expired_now(node->key, _now)) fn("HSET", node->key, node->value, arg);
+            }
         }
     }
 #endif
@@ -1031,23 +1175,122 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         return wrong_args(o, cmd);
     }
 
-    /* ---------- 0. 默认引擎 SET/GET 零分支快速路径 ---------- */
+    /* ---------- 0. 默认引擎（O(1) Hash）SET/GET + TTL 过期命令快速路径 ---------- */
     if ((cmd[0] == 'S' || cmd[0] == 's') && (cmd[1] == 'E' || cmd[1] == 'e') &&
         (cmd[2] == 'T' || cmd[2] == 't') && cmd[3] == '\0') {
-        if (argc != 3) return wrong_args(o, cmd);
+        if (argc != 3 && argc != 5) return wrong_args(o, cmd);
         if (readonly_reject(o)) return;
-        int ret = kvs_array_upsert(&global_array, argv[1], argv[2]);
+        uint64_t expire_at = 0;
+        if (argc == 5) {
+            long long ttl_val = atoll(argv[4]);
+            if (ttl_val <= 0) return out_error(o, "ERR invalid expire time in 'set' command");
+            if (strcasecmp(argv[3], "EX") == 0) {
+                expire_at = kvs_now_ms() + (uint64_t)ttl_val * 1000ULL;
+            } else if (strcasecmp(argv[3], "PX") == 0) {
+                expire_at = kvs_now_ms() + (uint64_t)ttl_val;
+            } else {
+                return out_error(o, "ERR syntax error");
+            }
+        }
+        int ret = kvs_hash_upsert(&global_hash, argv[1], argv[2]);
         if (ret < 0) return out_error(o, "ERR set failed");
-        if (ret == 2) snap_mark_full_dirty();
-        propagate_set(argv[1], argl[1], argv[2], argl[2]);
+        snap_mark_full_dirty();
+        if (expire_at > 0) {
+            kvs_expire_set(argv[1], expire_at);
+            propagate_set(argv[1], argl[1], argv[2], argl[2]);
+            char msbuf[32];
+            snprintf(msbuf, sizeof(msbuf), "%llu", (unsigned long long)expire_at);
+            propagate("PEXPIREAT", argv[1], msbuf);
+        } else {
+            kvs_expire_del(argv[1]);
+            propagate_set(argv[1], argl[1], argv[2], argl[2]);
+        }
         return out_status(o, "OK");
     }
     if ((cmd[0] == 'G' || cmd[0] == 'g') && (cmd[1] == 'E' || cmd[1] == 'e') &&
         (cmd[2] == 'T' || cmd[2] == 't') && cmd[3] == '\0') {
         if (argc != 2) return wrong_args(o, cmd);
-        char *v = kvs_array_get(&global_array, argv[1]);
+        if (kvs_expire_check_and_purge(argv[1])) return out_null(o);
+        char *v = kvs_hash_get(&global_hash, argv[1]);
         if (!v) return out_null(o);
         return out_bulk(o, v, (int)strlen(v));
+    }
+    if (strcasecmp(cmd, "SETEX") == 0 || strcasecmp(cmd, "PSETEX") == 0) {
+        if (argc != 4) return wrong_args(o, cmd);
+        if (readonly_reject(o)) return;
+        long long ttl_val = atoll(argv[2]);
+        if (ttl_val <= 0) return out_error(o, "ERR invalid expire time in 'setex' command");
+        uint64_t ttl_ms = (cmd[0] == 'P' || cmd[0] == 'p') ? (uint64_t)ttl_val : (uint64_t)ttl_val * 1000ULL;
+        uint64_t expire_at = kvs_now_ms() + ttl_ms;
+        int ret = kvs_hash_upsert(&global_hash, argv[1], argv[3]);
+        if (ret < 0) return out_error(o, "ERR setex failed");
+        snap_mark_full_dirty();
+        kvs_expire_set(argv[1], expire_at);
+        propagate_set(argv[1], argl[1], argv[3], argl[3]);
+        char msbuf[32];
+        snprintf(msbuf, sizeof(msbuf), "%llu", (unsigned long long)expire_at);
+        propagate("PEXPIREAT", argv[1], msbuf);
+        return out_status(o, "OK");
+    }
+    if (strcasecmp(cmd, "EXPIRE") == 0 || strcasecmp(cmd, "PEXPIRE") == 0) {
+        if (argc != 3) return wrong_args(o, cmd);
+        if (readonly_reject(o)) return;
+        if (kvs_expire_check_and_purge(argv[1]) || !kvs_hash_get(&global_hash, argv[1])) {
+            return out_int(o, 0);
+        }
+        long long ttl_val = atoll(argv[2]);
+        if (ttl_val <= 0) {
+            kvs_expire_del(argv[1]);
+            kvs_hash_del(&global_hash, argv[1]);
+            snap_mark_full_dirty();
+            propagate("DEL", argv[1], NULL);
+            return out_int(o, 1);
+        }
+        uint64_t ttl_ms = (cmd[0] == 'P' || cmd[0] == 'p') ? (uint64_t)ttl_val : (uint64_t)ttl_val * 1000ULL;
+        uint64_t expire_at = kvs_now_ms() + ttl_ms;
+        kvs_expire_set(argv[1], expire_at);
+        char msbuf[32];
+        snprintf(msbuf, sizeof(msbuf), "%llu", (unsigned long long)expire_at);
+        propagate("PEXPIREAT", argv[1], msbuf);
+        return out_int(o, 1);
+    }
+    if (strcasecmp(cmd, "PEXPIREAT") == 0) {
+        if (argc != 3) return wrong_args(o, cmd);
+        if (readonly_reject(o)) return;
+        if (!kvs_hash_get(&global_hash, argv[1])) return out_int(o, 0);
+        uint64_t expire_at = (uint64_t)strtoull(argv[2], NULL, 10);
+        if (expire_at <= kvs_now_ms()) {
+            kvs_expire_del(argv[1]);
+            kvs_hash_del(&global_hash, argv[1]);
+            snap_mark_full_dirty();
+            if (!flag_load) propagate("DEL", argv[1], NULL);
+            return out_int(o, 1);
+        }
+        kvs_expire_set(argv[1], expire_at);
+        if (!flag_load) propagate("PEXPIREAT", argv[1], argv[2]);
+        return out_int(o, 1);
+    }
+    if (strcasecmp(cmd, "TTL") == 0 || strcasecmp(cmd, "PTTL") == 0) {
+        if (argc != 2) return wrong_args(o, cmd);
+        if (kvs_expire_check_and_purge(argv[1]) || !kvs_hash_get(&global_hash, argv[1])) {
+            return out_int(o, -2);
+        }
+        uint64_t exp = kvs_expire_get(argv[1]);
+        if (exp == 0) return out_int(o, -1);
+        uint64_t now = kvs_now_ms();
+        uint64_t rem_ms = (exp > now) ? (exp - now) : 0;
+        if (cmd[0] == 'P' || cmd[0] == 'p') return out_int(o, (long long)rem_ms);
+        return out_int(o, (long long)((rem_ms + 500) / 1000));
+    }
+    if (strcasecmp(cmd, "PERSIST") == 0) {
+        if (argc != 2) return wrong_args(o, cmd);
+        if (readonly_reject(o)) return;
+        if (kvs_expire_check_and_purge(argv[1]) || !kvs_hash_get(&global_hash, argv[1])) {
+            return out_int(o, 0);
+        }
+        int removed = kvs_expire_del(argv[1]);
+        if (removed) propagate("PERSIST", argv[1], NULL);
+        return out_int(o, removed);
     }
 
     /* ---------- 1. 单键数据命令：SET/GET/DEL/MOD/EXIST(S) ---------- */
@@ -1070,6 +1313,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
     if ((e = match_engine_cmd(cmd, "DEL")) >= 0) {
         if (argc != 2) return wrong_args(o, cmd);
         if (readonly_reject(o)) return;
+        if (e == KVS_DEFAULT_ENGINE) kvs_expire_del(argv[1]);
         int ret = g_engines[e].del(argv[1]);
         if (ret == 1) return out_int(o, 0);
         if (ret < 0) return out_error(o, "ERR del failed");
@@ -1089,6 +1333,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
     }
     if ((e = match_engine_cmd(cmd, "EXIST")) >= 0 || (e = match_engine_cmd(cmd, "EXISTS")) >= 0) {
         if (argc != 2) return wrong_args(o, cmd);
+        if (e == KVS_DEFAULT_ENGINE && kvs_expire_check_and_purge(argv[1])) return out_int(o, 0);
         return out_int(o, g_engines[e].get(argv[1]) ? 1 : 0);
     }
 
@@ -1112,6 +1357,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         kvs_engine_t *eng = &g_engines[e];
         out_fmt(o, "*%d\r\n", argc - 1);
         for (int i = 1; i < argc; i++) {
+            if (e == KVS_DEFAULT_ENGINE && kvs_expire_check_and_purge(argv[i])) { out_null(o); continue; }
             char *v = eng->get(argv[i]);
             if (!v) out_null(o);
             else    out_bulk(o, v, (int)strlen(v));
@@ -1130,6 +1376,8 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
             "allocator:%s\r\n"
             "# Persistence\r\n"
             "persistence:%s\r\n"
+            "default_engine:hash\r\n"
+            "expire_keys:%llu\r\n"
             "persistence_flush:io_uring\r\n"
             "persistence_load:mmap\r\n"
             "snapshot_format:dataset\r\n"
@@ -1143,6 +1391,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
             config_network_to_string(g_config.network),
             kvs_mem_mode_name(kvs_mem_get_mode()),
             g_config.persistence == KVS_PERSIST_JOURNAL ? "journal" : "snapshot",
+            (unsigned long long)g_expire_count,
             g_last_snap_crc32,
             g_last_snap_records,
             g_last_load_crc32,
@@ -1607,6 +1856,7 @@ int init_kvengine(void) {
     memset(&global_skiptable, 0, sizeof(kvs_skiptable_t));
     kvs_skiptable_create(&global_skiptable);
 #endif
+    kvs_expire_init();
     return 0;
 }
 
@@ -1623,6 +1873,7 @@ int dest_kvengine(void) {
 #if ENABLE_SKIPTABLE
     kvs_skiptable_destroy(&global_skiptable);
 #endif
+    kvs_expire_destroy();
     return 0;
 }
 
@@ -1663,6 +1914,12 @@ static void kvs_shutdown(int signum) {
 int kvs_before_sleep(void) {
     if (g_shutdown_signal) kvs_shutdown(g_shutdown_signal);
     int timeout = -1;
+    if (g_expire_count > 0) {
+        pthread_mutex_lock(&g_data_lock);
+        kvs_expire_active_sweep(64);
+        pthread_mutex_unlock(&g_data_lock);
+        if (g_expire_count > 0) timeout = 500;
+    }
     if (g_config.role == KVS_ROLE_MASTER && g_config.persistence == KVS_PERSIST_JOURNAL) {
         timeout = journal_before_sleep();
     }

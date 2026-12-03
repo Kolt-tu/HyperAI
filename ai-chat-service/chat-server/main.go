@@ -9,7 +9,6 @@ import (
 	"ai-chat-service/pkg/config"
 	"ai-chat-service/pkg/db/kvstore"
 	"ai-chat-service/pkg/db/mysql"
-	"ai-chat-service/pkg/db/redis"
 	"ai-chat-service/pkg/db/vector"
 	"ai-chat-service/pkg/log"
 	"ai-chat-service/proto"
@@ -42,7 +41,7 @@ func main() {
 	go func() {
 		mux := http.NewServeMux()
 		mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
-		fmt.Println("Prometheus 监控指标已启动: http://127.0.0.1:8080/metrics")
+		fmt.Println("Prometheus 监控指标已启动: http://0.0.0.0:8080/metrics")
 		if err := http.ListenAndServe(":8080", mux); err != nil {
 			log.Error("metrics server error: ", err)
 		}
@@ -54,8 +53,8 @@ func main() {
 	log.SetOutput(log.GetRotateWriter(cnf.Log.LogPath))
 	log.SetPrintCaller(true)
 
+	// 初始化三层存储（自研 kvstore 全面取代 Redis + MySQL 账本 + 可选 Zilliz 云向量库）
 	mysql.InitMysql(cnf)
-	redis.InitRedisPool(cnf)
 	kvstore.InitKVStore(cnf)
 	vector.InitZilliz(cnf)
 
@@ -73,7 +72,7 @@ func main() {
 	proto.RegisterChatServer(s, server.NewChatService(cnf, recordsData, vector.GetClient(), busMetrics))
 	grpc_health_v1.RegisterHealthServer(s, health.NewServer())
 
-	fmt.Printf("ai-chat-service 已启动: %s (模型: %s, kvstore缓存: %v, 云向量库: %v)\n",
+	fmt.Printf("ai-chat-service 已启动: %s (模型: %s, 自研kvstore统一上下文与缓存: %v, 云向量库: %v)\n",
 		addr, cnf.Chat.Model, cnf.KVStore.EnableCache, vector.GetClient() != nil)
 	if err = s.Serve(lis); err != nil {
 		log.Fatal(err)

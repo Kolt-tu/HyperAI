@@ -188,6 +188,34 @@ int kvs_hash_mod(kvs_hash_t *hash, char *key, char *value) {
 	return 0;
 }
 
+int kvs_hash_upsert(kvs_hash_t *hash, char *key, char *value) {
+	if (!hash || !key || !value) return -1;
+	int idx = _hash(key, MAX_TABLE_SIZE);
+	hashnode_t *node = hash->nodes[idx];
+	while (node != NULL) {
+		if (strcmp(node->key, key) == 0) {
+#if ENABLE_KEY_POINTER
+			size_t vlen = strlen(value);
+			char *kvalue = kvs_malloc(vlen + 1);
+			if (kvalue == NULL) return -2;
+			memcpy(kvalue, value, vlen + 1);
+			kvs_free(node->value);
+			node->value = kvalue;
+#else
+			strncpy(node->value, value, MAX_VALUE_LEN);
+#endif
+			return 2;
+		}
+		node = node->next;
+	}
+	hashnode_t *new_node = _create_node(key, value);
+	if (!new_node) return -2;
+	new_node->next = hash->nodes[idx];
+	hash->nodes[idx] = new_node;
+	hash->count++;
+	return 0;
+}
+
 int kvs_hash_count(kvs_hash_t *hash) {
 	return hash->count;
 }

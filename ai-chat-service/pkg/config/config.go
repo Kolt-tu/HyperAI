@@ -37,11 +37,6 @@ type Config struct {
 		MaxOpenConn int
 		MaxIdleConn int
 	}
-	Redis struct {
-		Host string
-		Port int
-		Pwd  string `mapstructure:"pwd"`
-	}
 	KVStore struct {
 		Host        string `mapstructure:"host"`
 		Port        int    `mapstructure:"port"`
