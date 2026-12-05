@@ -1,0 +1,197 @@
+# ==============================================================================
+# 生产环境（Prod）Docker Swarm 编排（供 CI/CD 自动部署与零停机滚动更新）
+# 亮点：
+#   1. 镜像版本由 ${IMAGE_TAG} 精确控制，支持按 Git Commit/Tag 灰度与回滚；
+#   2. Swarm configs 名称附加 ${CONFIG_HASH}，改密码/改模型配置也可零停机滚动生效；
+#   3. 全链路 healthcheck + order: start-first + failure_action: rollback。
+# ==============================================================================
+version: "3.8"
+
+services:
+  kvstore:
+    image: aichat/kvstore:${IMAGE_TAG:-1.0.0}
+    networks:
+      - ai-chat-net
+    volumes:
+      - kvstore_data:/app/data
+    configs:
+      - source: kvstore-conf
+        target: /app/kvstore.conf
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2000 || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 3s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      restart_policy:
+        condition: on-failure
+
+  tokenizer:
+    image: aichat/tokenizer:${IMAGE_TAG:-1.0.0}
+    networks:
+      - ai-chat-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3002/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  sensitive:
+    image: aichat/keywords-filter:${IMAGE_TAG:-1.0.0}
+    networks:
+      - ai-chat-net
+    entrypoint: ["./filter-server"]
+    command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
+    configs:
+      - source: sensitive-conf
+        target: /app/config.yaml
+      - source: sensitive-dict
+        target: /app/dict.txt
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50053"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 2s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  keywords:
+    image: aichat/keywords-filter:${IMAGE_TAG:-1.0.0}
+    networks:
+      - ai-chat-net
+    entrypoint: ["./filter-server"]
+    command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
+    configs:
+      - source: keywords-conf
+        target: /app/config.yaml
+      - source: keywords-dict
+        target: /app/dict.txt
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50054"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 2s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  ai-chat-service:
+    image: aichat/ai-chat-service:${IMAGE_TAG:-1.0.0}
+    networks:
+      - ai-chat-net
+    entrypoint: ["./chat-server"]
+    command: ["-config", "/app/config.yaml"]
+    configs:
+      - source: chat-service-conf
+        target: /app/config.yaml
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50055"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 5s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  ai-chat-backend:
+    image: aichat/ai-chat-backend:${IMAGE_TAG:-1.0.0}
+    networks:
+      - ai-chat-net
+    ports:
+      - "${PROD_PUBLISH_PORT:-7080}:7080"
+    entrypoint: ["./chat-backend"]
+    command: ["-config", "/app/config.yaml"]
+    configs:
+      - source: chat-backend-conf
+        target: /app/config.yaml
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7080/api/health"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 3s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+networks:
+  ai-chat-net:
+    driver: overlay
+
+volumes:
+  kvstore_data:
+
+configs:
+  kvstore-conf:
+    name: aichat_kvstore-conf-${CONFIG_HASH:-v1}
+    file: ./configs/prod/kvstore.conf
+  sensitive-conf:
+    name: aichat_sensitive-conf-${CONFIG_HASH:-v1}
+    file: ./configs/prod/sensitive.yaml
+  sensitive-dict:
+    name: aichat_sensitive-dict-${CONFIG_HASH:-v1}
+    file: ../keywords-filter/configs/sensitive-dict.txt
+  keywords-conf:
+    name: aichat_keywords-conf-${CONFIG_HASH:-v1}
+    file: ./configs/prod/keywords.yaml
+  keywords-dict:
+    name: aichat_keywords-dict-${CONFIG_HASH:-v1}
+    file: ../keywords-filter/configs/keywords-dict.txt
+  chat-service-conf:
+    name: aichat_chat-service-conf-${CONFIG_HASH:-v1}
+    file: ./configs/prod/ai-chat-service.yaml
+  chat-backend-conf:
+    name: aichat_chat-backend-conf-${CONFIG_HASH:-v1}
+    file: ./configs/prod/ai-chat-backend.yaml

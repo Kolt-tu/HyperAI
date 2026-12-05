@@ -1,0 +1,210 @@
+# ==============================================================================
+# AI 助手分布式微服务系统 · GitLab CI/CD 流水线
+#
+# 分支与环境策略：
+#   - feature/* / MR / dev : 自动运行全套代码检查（Go / Python / C）+ 单元测试 + 模板校验
+#   - dev 分支             : 若配置了 DEV_SSH_HOST，自动部署远程开发环境；否则推荐本地 WSL 运行 scripts/deploy-dev.sh
+#   - main 分支 / v* Tag   : CI 全自动测试，CD 阶段采用人工审批（when: manual）通过 SSH 零停机滚动发布到阿里云 ECS 生产环境
+#
+# 敏感密钥管理（严禁明文入库）：
+#   所有密码/Token 均配置在 GitLab -> Settings -> CI/CD -> Variables（勾选 Masked；生产变量勾选 Protected）
+#   详见 docs/CICD.md
+# ==============================================================================
+
+stages:
+  - lint
+  - test
+  - deploy
+
+variables:
+  GOPROXY: "https://goproxy.cn,direct"
+  CGO_ENABLED: "0"
+  PROD_APP_DIR: "/root/my-ai-chat"
+  PROD_STACK_NAME: "aichat"
+
+# Go 模块缓存（显著加速 CI）
+.go_cache:
+  cache:
+    key: "go-mod-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .go-pkg-cache/
+  variables:
+    GOPATH: "${CI_PROJECT_DIR}/.go-pkg-cache"
+
+# ==============================================================================
+# Stage 1: 代码静态检查与编译验证（Go / Python / C）
+# ==============================================================================
+lint_go:
+  stage: lint
+  image: golang:1.26-alpine
+  extends: .go_cache
+  script:
+    - |
+      for svc in keywords-filter ai-chat-service ai-chat-backend mock-openai-api; do
+        echo ">>> go vet: $svc"
+        (cd "$svc" && go vet ./...)
+      done
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+lint_python_tokenizer:
+  stage: lint
+  image: python:3.11-slim
+  script:
+    - python3 -m py_compile tokenizer/tokenizer.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+build_c_kvstore:
+  stage: lint
+  image: gcc:12
+  script:
+    - make -C kvstore clean kvstore
+    - test -x kvstore/kvstore
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+# ==============================================================================
+# Stage 2: 单元测试 + 密钥配置模板渲染校验
+# ==============================================================================
+test_go:
+  stage: test
+  image: golang:1.26-alpine
+  extends: .go_cache
+  script:
+    - |
+      for svc in keywords-filter ai-chat-service ai-chat-backend mock-openai-api; do
+        echo ">>> go test: $svc"
+        (cd "$svc" && go test -v ./...)
+      done
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+test_config_templates:
+  stage: test
+  image: python:3.11-slim
+  script:
+    # 校验 Dev 配置模板可正常渲染
+    - bash scripts/render-config.sh dev ai-chat-stack/.env.dev.example
+    # 用虚拟测试密钥校验 Prod 配置模板渲染与哈希计算无语法错误
+    - |
+      CHAT_SERVICE_TOKEN="ci-test-svc-token" \
+      FILTER_TOKEN="ci-test-filter-token" \
+      LLM_BASE_URL="https://example.invalid/v1" \
+      LLM_API_KEY="sk-ci-test-key" \
+      MYSQL_HOST="172.18.0.1" \
+      MYSQL_PWD="ci-test-pwd" \
+      ZILLIZ_URL="https://zilliz.invalid" \
+      ZILLIZ_TOKEN="ci-test-zilliz-token" \
+      bash scripts/render-config.sh prod
+    - test -s ai-chat-stack/configs/prod/.config_hash
+    - rm -rf ai-chat-stack/configs/dev ai-chat-stack/configs/prod
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+# ==============================================================================
+# Stage 3: 持续部署（CD）—— SSH 触发远程环境动态渲染密钥 + 滚动发布
+# ==============================================================================
+.ssh_setup:
+  image: alpine:3.20
+  before_script:
+    - sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
+    - apk add --no-cache openssh-client bash
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+
+# 可选：若你在 GitLab Variables 中配置了 DEV_SSH_HOST，则推送 dev 分支时自动部署远程开发环境
+deploy_dev:
+  stage: deploy
+  extends: .ssh_setup
+  environment:
+    name: dev
+    url: http://${DEV_SSH_HOST}:17080
+  script:
+    - printf '%s\n' "$DEV_SSH_PRIVATE_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+    - ssh-keyscan -H "$DEV_SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+    - |
+      ssh -i ~/.ssh/id_deploy "${DEV_SSH_USER:-root}@${DEV_SSH_HOST}" bash -s <<EOF
+        set -euo pipefail
+        cd "${DEV_APP_DIR:-/root/aichat-dev}"
+        git fetch origin
+        git checkout -f "${CI_COMMIT_SHA}"
+        IMAGE_TAG="dev-${CI_COMMIT_SHORT_SHA}" bash scripts/deploy-dev.sh
+      EOF
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev" && $DEV_SSH_HOST'
+
+# 生产环境发布：main 分支或 v* 标签，需在 GitLab 流水线页面点击手动确认上线（零停机滚动更新）
+deploy_prod:
+  stage: deploy
+  extends: .ssh_setup
+  environment:
+    name: prod
+    url: http://${PROD_SSH_HOST}:7080
+  when: manual
+  script:
+    - |
+      for required in PROD_SSH_HOST PROD_SSH_PRIVATE_KEY CHAT_SERVICE_TOKEN FILTER_TOKEN LLM_API_KEY MYSQL_PWD ZILLIZ_URL ZILLIZ_TOKEN; do
+        eval "val=\${$required:-}"
+        if [ -z "$val" ]; then
+          echo "错误: 缺少 GitLab CI/CD 变量 $required（请在 Settings -> CI/CD -> Variables 中配置）" >&2
+          exit 1
+        fi
+      done
+    - printf '%s\n' "$PROD_SSH_PRIVATE_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+    - ssh-keyscan -H "$PROD_SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+    - |
+      PROD_TAG="${CI_COMMIT_TAG:-prod-${CI_COMMIT_SHORT_SHA}}"
+      echo ">>> 开始发布生产版本: ${PROD_TAG} -> ${PROD_SSH_HOST}"
+      # 通过加密 SSH 通道以标准输入流方式将 Masked 密钥送入远端临时环境文件，命令行与日志全程零明文暴露
+      {
+        printf 'APP_ENV=prod\n'
+        printf 'LOG_LEVEL=%s\n' "${LOG_LEVEL:-info}"
+        printf 'PROD_PUBLISH_PORT=%s\n' "${PROD_PUBLISH_PORT:-7080}"
+        printf 'CHAT_SERVICE_TOKEN=%s\n' "${CHAT_SERVICE_TOKEN}"
+        printf 'FILTER_TOKEN=%s\n' "${FILTER_TOKEN}"
+        printf 'LLM_BASE_URL=%s\n' "${LLM_BASE_URL:-https://codeapi.icu/v1}"
+        printf 'LLM_API_KEY=%s\n' "${LLM_API_KEY}"
+        printf 'LLM_PROXY_URL=%s\n' "${LLM_PROXY_URL:-}"
+        printf 'LLM_MODEL=%s\n' "${LLM_MODEL:-deepseek-flash}"
+        printf 'MYSQL_HOST=%s\n' "${MYSQL_HOST:-172.18.0.1}"
+        printf 'MYSQL_PORT=%s\n' "${MYSQL_PORT:-3306}"
+        printf 'MYSQL_USER=%s\n' "${MYSQL_USER:-root}"
+        printf 'MYSQL_PWD=%s\n' "${MYSQL_PWD}"
+        printf 'MYSQL_DB=%s\n' "${MYSQL_DB:-ai_chat}"
+        printf 'KVSTORE_ENABLE_CACHE=%s\n' "${KVSTORE_ENABLE_CACHE:-true}"
+        printf 'ZILLIZ_URL=%s\n' "${ZILLIZ_URL}"
+        printf 'ZILLIZ_TOKEN=%s\n' "${ZILLIZ_TOKEN}"
+        printf 'ZILLIZ_COLLECTION=%s\n' "${ZILLIZ_COLLECTION:-chat_records}"
+      } | ssh -i ~/.ssh/id_deploy "${PROD_SSH_USER:-root}@${PROD_SSH_HOST}" \
+        "umask 077 && TMP_ENV=\$(mktemp /tmp/aichat-prod-env.XXXXXX) && trap 'rm -f \"\$TMP_ENV\"' EXIT && cat > \"\$TMP_ENV\" && cd '${PROD_APP_DIR}' && git fetch origin --tags && git checkout -f '${CI_COMMIT_SHA}' && IMAGE_TAG='${PROD_TAG}' STACK_NAME='${PROD_STACK_NAME}' ENV_FILE=\"\$TMP_ENV\" bash scripts/deploy-prod.sh"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+
+# 生产环境紧急一键回滚（利用 Docker Swarm rollback_config 秒级回退上一版本）
+rollback_prod:
+  stage: deploy
+  extends: .ssh_setup
+  environment:
+    name: prod
+    url: http://${PROD_SSH_HOST}:7080
+  when: manual
+  script:
+    - printf '%s\n' "$PROD_SSH_PRIVATE_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+    - ssh-keyscan -H "$PROD_SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+    - |
+      ssh -i ~/.ssh/id_deploy "${PROD_SSH_USER:-root}@${PROD_SSH_HOST}" \
+        "for svc in ai-chat-backend ai-chat-service sensitive keywords tokenizer; do docker service rollback ${PROD_STACK_NAME}_\$svc || true; done && docker stack services ${PROD_STACK_NAME}"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_TAG =~ /^v/'

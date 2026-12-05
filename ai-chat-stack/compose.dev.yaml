@@ -1,0 +1,164 @@
+# ==============================================================================
+# 本地开发环境（Dev）Docker Compose 编排
+# 适用场景：本机 WSL / 开发机一键拉起全套微服务（含内置 mysql-dev + mock-openai-api）
+# 启动方式：bash scripts/deploy-dev.sh
+# 访问地址：http://127.0.0.1:17080
+# ==============================================================================
+name: aichat-dev
+
+services:
+  mysql-dev:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PWD:-dev123456}
+      MYSQL_DATABASE: ${MYSQL_DB:-ai_chat}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+      - --innodb-buffer-pool-size=128M
+    volumes:
+      - mysql_dev_data:/var/lib/mysql
+      - ../docs/sql/create_db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    networks:
+      - ai-chat-dev-net
+
+  kvstore:
+    image: aichat/kvstore:${IMAGE_TAG:-dev}
+    build:
+      context: ../kvstore
+    volumes:
+      - kvstore_dev_data:/app/data
+      - ./configs/dev/kvstore.conf:/app/kvstore.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2000 || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks:
+      - ai-chat-dev-net
+
+  tokenizer:
+    image: aichat/tokenizer:${IMAGE_TAG:-dev}
+    build:
+      context: ../tokenize
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3002/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - ai-chat-dev-net
+
+  mock-openai-api:
+    image: aichat/mock-openai-api:${IMAGE_TAG:-dev}
+    build:
+      context: ../mock-openai-api
+    volumes:
+      - ./configs/dev/mock-openai.yaml:/app/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8083/health"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks:
+      - ai-chat-dev-net
+
+  sensitive:
+    image: aichat/keywords-filter:${IMAGE_TAG:-dev}
+    build:
+      context: ../keywords-filte
+    entrypoint: ["./filter-server"]
+    command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
+    volumes:
+      - ./configs/dev/sensitive.yaml:/app/config.yaml:ro
+      - ../keywords-filter/configs/sensitive-dict.txt:/app/dict.txt:ro
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50053"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks:
+      - ai-chat-dev-net
+
+  keywords:
+    image: aichat/keywords-filter:${IMAGE_TAG:-dev}
+    build:
+      context: ../keywords-filte
+    entrypoint: ["./filter-server"]
+    command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
+    volumes:
+      - ./configs/dev/keywords.yaml:/app/config.yaml:ro
+      - ../keywords-filter/configs/keywords-dict.txt:/app/dict.txt:ro
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50054"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks:
+      - ai-chat-dev-net
+
+  ai-chat-service:
+    image: aichat/ai-chat-service:${IMAGE_TAG:-dev}
+    build:
+      context: ../ai-chat-service
+    entrypoint: ["./chat-server"]
+    command: ["-config", "/app/config.yaml"]
+    volumes:
+      - ./configs/dev/ai-chat-service.yaml:/app/config.yaml:ro
+    depends_on:
+      mysql-dev:
+        condition: service_healthy
+      kvstore:
+        condition: service_healthy
+      tokenizer:
+        condition: service_healthy
+      sensitive:
+        condition: service_healthy
+      keywords:
+        condition: service_healthy
+      mock-openai-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:50055"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks:
+      - ai-chat-dev-net
+
+  ai-chat-backend:
+    image: aichat/ai-chat-backend:${IMAGE_TAG:-dev}
+    build:
+      context: ../ai-chat-backend
+    ports:
+      - "${DEV_PUBLISH_PORT:-17080}:7080"
+    entrypoint: ["./chat-backend"]
+    command: ["-config", "/app/config.yaml"]
+    volumes:
+      - ./configs/dev/ai-chat-backend.yaml:/app/config.yaml:ro
+    depends_on:
+      ai-chat-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7080/api/health"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks:
+      - ai-chat-dev-net
+
+networks:
+  ai-chat-dev-net:
+    driver: bridge
+
+volumes:
+  mysql_dev_data:
+  kvstore_dev_data:

@@ -32,6 +32,11 @@ node_modules/
 .idea/
 .DS_Store
 
-# Docker Swarm 生产配置（含真实密钥，仅提交 *.example.yaml）
+# Docker Swarm / CI/CD 渲染后的真实配置与密钥文件（严禁入库，仅提交 templates/*.tpl 与 .env.*.example）
 ai-chat-stack/configs/*.yaml
 !ai-chat-stack/configs/*.example.yaml
+ai-chat-stack/configs/dev/
+ai-chat-stack/configs/prod/
+ai-chat-stack/.env
+ai-chat-stack/.env.*
+!ai-chat-stack/.env.*.example

@@ -37,6 +37,8 @@ sudo mkdir -p /etc/docker
 cat << 'DEOF' | sudo tee /etc/docker/daemon.json
 {
   "registry-mirrors": [
+    "https://docker.1ms.run",
+    "https://docker.xuanyuan.me",
     "https://docker.m.daocloud.io",
     "https://docker.1panel.live"
   ],
@@ -44,7 +46,7 @@ cat << 'DEOF' | sudo tee /etc/docker/daemon.json
   "log-opts": { "max-size": "10m", "max-file": "3" }
 }
 DEOF
-sudo systemctl enable --now docker
+sudo systemctl daemon-reload && sudo systemctl enable docker && sudo systemctl restart docker
 
 # 初始化单节点 Swarm 并查出宿主机网桥 IP（通常为 172.18.0.1）
 docker swarm init --advertise-addr 127.0.0.1
