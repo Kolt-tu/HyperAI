@@ -19,19 +19,21 @@ stages:
 variables:
   GOPROXY: "https://goproxy.cn,direct"
   CGO_ENABLED: "0"
-  GOMEMLIMIT: "450MiB"
+  GOMEMLIMIT: "750MiB"
   GOFLAGS: "-p=1"
   PROD_APP_DIR: "/root/my-ai-chat"
   PROD_STACK_NAME: "aichat"
 
-# Go 模块缓存（显著加速 CI）
+# Go 模块与编译产物双缓存（test_go 直接复用 lint_go 编译缓存，几秒完成）
 .go_cache:
   cache:
     key: "go-mod-${CI_COMMIT_REF_SLUG}"
     paths:
       - .go-pkg-cache/
+      - .go-build-cache/
   variables:
     GOPATH: "${CI_PROJECT_DIR}/.go-pkg-cache"
+    GOCACHE: "${CI_PROJECT_DIR}/.go-build-cache"
 
 # ==============================================================================
 # Stage 1: 代码静态检查与编译验证（Go / Python / C）

@@ -8,36 +8,44 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-
-	goredis "github.com/redis/go-redis/v9"
 )
 
 const ContextPrefix = "ai_chat_service_"
 
-// KVStorePool 基于 sync.Pool 复用面向自研 C 语言 kvstore 的 RESP2 长连接池
+// KVStorePool 基于 sync.Pool 复用面向自研 C 语言 kvstore 的零依赖 RESP2 长连接池
 type KVStorePool interface {
-	Get() *goredis.Client
-	Put(client *goredis.Client)
+	Get() *Client
+	Put(client *Client)
 }
 
 type kvstorePool struct {
+	addr string
 	pool sync.Pool
 }
 
-func (p *kvstorePool) Get() *goredis.Client {
-	client := p.pool.Get().(*goredis.Client)
-	if client.Ping(context.Background()).Err() != nil {
+func (p *kvstorePool) dialOrNil() *Client {
+	c, err := Dial(p.addr)
+	if err != nil {
+		return nil
+	}
+	return c
+}
+
+func (p *kvstorePool) Get() *Client {
+	raw := p.pool.Get()
+	client, _ := raw.(*Client)
+	if client == nil || client.Ping(context.Background()) != nil {
 		_ = client.Close()
-		client = p.pool.New().(*goredis.Client)
+		client = p.dialOrNil()
 	}
 	return client
 }
 
-func (p *kvstorePool) Put(client *goredis.Client) {
+func (p *kvstorePool) Put(client *Client) {
 	if client == nil {
 		return
 	}
-	if client.Ping(context.Background()).Err() != nil {
+	if client.Ping(context.Background()) != nil {
 		_ = client.Close()
 		return
 	}
@@ -46,28 +54,26 @@ func (p *kvstorePool) Put(client *goredis.Client) {
 
 var pool KVStorePool
 
-// InitKVStore 初始化自研 kvstore 连接池（彻底取代外部 Redis，同时承载多轮上下文 SETEX 与永久问答缓存 SET）
+// InitKVStore 初始化自研 kvstore 连接池（彻底零 Redis 依赖，同时承载多轮上下文 SETEX 与永久问答缓存 SET）
 func InitKVStore(cnf *config.Config) {
 	if cnf.KVStore.Host == "" || cnf.KVStore.Port == 0 {
 		panic("kvstore.host 与 kvstore.port 不能为空")
 	}
 	addr := fmt.Sprintf("%s:%d", cnf.KVStore.Host, cnf.KVStore.Port)
-	p := &kvstorePool{
-		pool: sync.Pool{
-			New: func() any {
-				return goredis.NewClient(&goredis.Options{
-					Addr:            addr,
-					Protocol:        2,    // 强制 RESP2，兼容自研 kvstore
-					DisableIdentity: true, // 禁用 CLIENT SETINFO
-				})
-			},
+	p := &kvstorePool{addr: addr}
+	p.pool = sync.Pool{
+		New: func() any {
+			return p.dialOrNil()
 		},
 	}
 	// Fail-Fast 启动连通性校验
-	c := p.Get()
-	if err := c.Ping(context.Background()).Err(); err != nil {
-		_ = c.Close()
+	c, err := Dial(addr)
+	if err != nil {
 		panic(fmt.Errorf("kvstore connect failed (%s): %w", addr, err))
+	}
+	if err := c.Ping(context.Background()); err != nil {
+		_ = c.Close()
+		panic(fmt.Errorf("kvstore ping failed (%s): %w", addr, err))
 	}
 	p.Put(c)
 	pool = p
@@ -102,9 +108,12 @@ func GetAnswer(ctx context.Context, question string) (string, bool, error) {
 		return "", false, nil
 	}
 	c := pool.Get()
+	if c == nil {
+		return "", false, fmt.Errorf("kvstore: failed to dial")
+	}
 	defer pool.Put(c)
-	val, err := c.Get(ctx, BuildKey(question)).Result()
-	if err == goredis.Nil {
+	val, err := c.Get(ctx, BuildKey(question))
+	if err == ErrNil {
 		return "", false, nil
 	}
 	if err != nil {
@@ -119,6 +128,9 @@ func SaveQA(ctx context.Context, question, answer string) error {
 		return nil
 	}
 	c := pool.Get()
+	if c == nil {
+		return fmt.Errorf("kvstore: failed to dial")
+	}
 	defer pool.Put(c)
-	return c.Set(ctx, BuildKey(question), answer, 0).Err()
+	return c.Set(ctx, BuildKey(question), answer)
 }
