@@ -48,7 +48,7 @@ services:
   tokenizer:
     image: aichat/tokenizer:${IMAGE_TAG:-dev}
     build:
-      context: ../tokenize
+      context: ../tokenizer
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3002/health"]
       interval: 10s
@@ -74,7 +74,7 @@ services:
   sensitive:
     image: aichat/keywords-filter:${IMAGE_TAG:-dev}
     build:
-      context: ../keywords-filte
+      context: ../keywords-filter
     entrypoint: ["./filter-server"]
     command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
     volumes:
@@ -91,7 +91,7 @@ services:
   keywords:
     image: aichat/keywords-filter:${IMAGE_TAG:-dev}
     build:
-      context: ../keywords-filte
+      context: ../keywords-filter
     entrypoint: ["./filter-server"]
     command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
     volumes:

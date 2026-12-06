@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine AS builde
+FROM golang:1.26-alpine AS builder
 ENV GOPROXY=https://goproxy.cn,direct \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64
 
