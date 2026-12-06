@@ -14,7 +14,7 @@ fi
 
 # 2. 安装基础依赖（无需安装 redis-server！）
 sudo apt-get update
-sudo apt-get install -y git curl ca-certificates gnupg mysql-server redis-tools
+sudo apt-get install -y git curl ca-certificates gnupg mysql-server
 
 # 3. 2G 服务器专用 MySQL 低内存调优（节省约 350MB 内存）
 cat << 'MYEOF' | sudo tee /etc/mysql/mysql.conf.d/99-lowmem.cnf

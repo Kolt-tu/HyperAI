@@ -193,7 +193,7 @@ func (a *app) getContext(pid string) []*chat_context.ChatMessage {
 	for i := 0; i < maxLen && key != ""; i++ {
 		value, err := a.contextCache.Get(key)
 		if err != nil {
-			log.Error("读取 Redis 上下文失败: ", err)
+			log.Error("读取 kvstore 上下文失败: ", err)
 			return list
 		}
 		if value == nil {

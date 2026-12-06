@@ -82,10 +82,10 @@ func main() {
 		EnableContext: false,
 	})
 
-	// 等后台异步补写 Redis 上下文
+	// 等后台异步补写 kvstore 上下文
 	time.Sleep(600 * time.Millisecond)
 
-	fmt.Println("=== 实验 4：命中 kvstore 缓存后紧接着多轮追问（验证异步补写 Redis 不断链！） ===")
+	fmt.Println("=== 实验 4：命中 kvstore 缓存后紧接着多轮追问（验证异步补写 kvstore 不断链！） ===")
 	streamAsk(client, &proto.ChatCompletionRequest{
 		Id:            uuid.New().String(),
 		Pid:           cachedReplyID,

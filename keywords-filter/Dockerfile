@@ -1,8 +1,7 @@
 # Stage 0: 编译阶段
 FROM golang:1.26-alpine AS builder
 ENV GOPROXY=https://goproxy.cn,direct \
-    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    GOMEMLIMIT=500MiB
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64
 
 # 编译标准 gRPC 健康探针（独立分层，后续改业务代码自动命中 Docker 缓存）
 RUN go install github.com/grpc-ecosystem/grpc-health-probe@v0.4.63
@@ -11,7 +10,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN go build -p 1 -ldflags="-s -w" -o /out/filter-server ./filter-server
+RUN go build -o /out/filter-server ./filter-server
 
 # Stage 1: 极简 Alpine 运行阶段
 FROM alpine:3.20

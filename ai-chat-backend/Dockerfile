@@ -1,13 +1,12 @@
 FROM golang:1.26-alpine AS builder
 ENV GOPROXY=https://goproxy.cn,direct \
-    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    GOMEMLIMIT=500MiB
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64
 
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN go build -p 1 -ldflags="-s -w" -o /out/chat-backend ./cmd/main.go
+RUN go build -o /out/chat-backend ./cmd/main.go
 
 FROM alpine:3.20
 RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories \
