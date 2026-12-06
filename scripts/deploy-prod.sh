@@ -66,7 +66,7 @@ fi
 
 echo ">>> [3/5] 执行 Docker Swarm 零停机滚动部署 (STACK=${STACK_NAME}, TAG=${IMAGE_TAG}, CONFIG_HASH=${CONFIG_HASH}) ..."
 cd "$STACK_DIR"
-docker stack deploy -c compose.prod.yaml "$STACK_NAME"
+docker stack deploy --resolve-image=never -c compose.prod.yaml "$STACK_NAME"
 
 echo ">>> [4/5] 等待 6 个生产微服务全部就绪并验收网关健康检查 ..."
 READY=0
