@@ -2,7 +2,7 @@ version: "3.8"
 
 services:
   kvstore:
-    image: aichat/kvstore:1.0.0
+    image: localhost/aichat/kvstore:1.0.0
     networks:
       - ai-chat-net
     volumes:
@@ -24,7 +24,7 @@ services:
         condition: on-failure
 
   tokenizer:
-    image: aichat/tokenizer:1.0.0
+    image: localhost/aichat/tokenizer:1.0.0
     networks:
       - ai-chat-net
     healthcheck:
@@ -46,7 +46,7 @@ services:
         order: start-first
 
   sensitive:
-    image: aichat/keywords-filter:1.0.0
+    image: localhost/aichat/keywords-filter:1.0.0
     networks:
       - ai-chat-net
     entrypoint: ["./filter-server"]
@@ -75,7 +75,7 @@ services:
         order: start-first
 
   keywords:
-    image: aichat/keywords-filter:1.0.0
+    image: localhost/aichat/keywords-filter:1.0.0
     networks:
       - ai-chat-net
     entrypoint: ["./filter-server"]
@@ -104,7 +104,7 @@ services:
         order: start-first
 
   ai-chat-service:
-    image: aichat/ai-chat-service:1.0.0
+    image: localhost/aichat/ai-chat-service:1.0.0
     networks:
       - ai-chat-net
     entrypoint: ["./chat-server"]
@@ -131,7 +131,7 @@ services:
         order: start-first
 
   ai-chat-backend:
-    image: aichat/ai-chat-backend:1.0.0
+    image: localhost/aichat/ai-chat-backend:1.0.0
     networks:
       - ai-chat-net
     ports:

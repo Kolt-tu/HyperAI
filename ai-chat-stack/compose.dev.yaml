@@ -31,7 +31,7 @@ services:
       - ai-chat-dev-net
 
   kvstore:
-    image: aichat/kvstore:${IMAGE_TAG:-dev}
+    image: localhost/aichat/kvstore:${IMAGE_TAG:-dev}
     build:
       context: ../kvstore
     volumes:
@@ -46,7 +46,7 @@ services:
       - ai-chat-dev-net
 
   tokenizer:
-    image: aichat/tokenizer:${IMAGE_TAG:-dev}
+    image: localhost/aichat/tokenizer:${IMAGE_TAG:-dev}
     build:
       context: ../tokenizer
     healthcheck:
@@ -58,7 +58,7 @@ services:
       - ai-chat-dev-net
 
   mock-openai-api:
-    image: aichat/mock-openai-api:${IMAGE_TAG:-dev}
+    image: localhost/aichat/mock-openai-api:${IMAGE_TAG:-dev}
     build:
       context: ../mock-openai-api
     volumes:
@@ -72,7 +72,7 @@ services:
       - ai-chat-dev-net
 
   sensitive:
-    image: aichat/keywords-filter:${IMAGE_TAG:-dev}
+    image: localhost/aichat/keywords-filter:${IMAGE_TAG:-dev}
     build:
       context: ../keywords-filter
     entrypoint: ["./filter-server"]
@@ -89,7 +89,7 @@ services:
       - ai-chat-dev-net
 
   keywords:
-    image: aichat/keywords-filter:${IMAGE_TAG:-dev}
+    image: localhost/aichat/keywords-filter:${IMAGE_TAG:-dev}
     build:
       context: ../keywords-filter
     entrypoint: ["./filter-server"]
@@ -106,7 +106,7 @@ services:
       - ai-chat-dev-net
 
   ai-chat-service:
-    image: aichat/ai-chat-service:${IMAGE_TAG:-dev}
+    image: localhost/aichat/ai-chat-service:${IMAGE_TAG:-dev}
     build:
       context: ../ai-chat-service
     entrypoint: ["./chat-server"]
@@ -135,7 +135,7 @@ services:
       - ai-chat-dev-net
 
   ai-chat-backend:
-    image: aichat/ai-chat-backend:${IMAGE_TAG:-dev}
+    image: localhost/aichat/ai-chat-backend:${IMAGE_TAG:-dev}
     build:
       context: ../ai-chat-backend
     ports:

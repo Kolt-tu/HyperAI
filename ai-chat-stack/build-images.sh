@@ -32,8 +32,8 @@ for svc in "${TARGETS[@]}"; do
   IDX=$((IDX + 1))
   case "$svc" in
     kvstore|tokenizer|keywords-filter|ai-chat-service|ai-chat-backend|mock-openai-api)
-      echo ">>> [$IDX/$TOTAL] 构建 aichat/${svc}:${TAG} ..."
-      docker build -t "aichat/${svc}:${TAG}" "$ROOT_DIR/${svc}"
+      echo ">>> [$IDX/$TOTAL] 构建 localhost/aichat/${svc}:${TAG} ..."
+      docker build -t "localhost/aichat/${svc}:${TAG}" "$ROOT_DIR/${svc}"
       ;;
     *)
       echo "错误: 未知服务名 '$svc'（可选: ${DEV_SERVICES[*]}）" >&2
@@ -43,4 +43,4 @@ for svc in "${TARGETS[@]}"; do
 done
 
 echo ">>> 镜像构建完成（TAG=${TAG}）！"
-docker images | grep "^aichat/" || true
+docker images | grep "^localhost/aichat/" || true
