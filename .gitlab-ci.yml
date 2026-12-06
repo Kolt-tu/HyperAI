@@ -19,6 +19,8 @@ stages:
 variables:
   GOPROXY: "https://goproxy.cn,direct"
   CGO_ENABLED: "0"
+  GOMEMLIMIT: "450MiB"
+  GOFLAGS: "-p=1"
   PROD_APP_DIR: "/root/my-ai-chat"
   PROD_STACK_NAME: "aichat"
 
