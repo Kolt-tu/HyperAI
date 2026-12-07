@@ -144,6 +144,7 @@ deploy_prod:
         printf 'APP_ENV=prod\n'
         printf 'LOG_LEVEL=%s\n' "${LOG_LEVEL:-info}"
         printf 'PROD_PUBLISH_PORT=%s\n' "${PROD_PUBLISH_PORT:-7080}"
+        printf 'KVSTORE_PUBLISH_PORT=%s\n' "${KVSTORE_PUBLISH_PORT:-2000}"
         printf 'CHAT_SERVICE_TOKEN=%s\n' "${CHAT_SERVICE_TOKEN}"
         printf 'FILTER_TOKEN=%s\n' "${FILTER_TOKEN}"
         printf 'LLM_BASE_URL=%s\n' "${LLM_BASE_URL:-https://codeapi.icu/v1}"
@@ -154,7 +155,7 @@ deploy_prod:
         printf 'KVSTORE_ENABLE_SEMANTIC=%s\n' "${KVSTORE_ENABLE_SEMANTIC:-true}"
         printf 'SEMANTIC_THRESHOLD=%s\n' "${SEMANTIC_THRESHOLD:-0.85}"
       } | ssh -i ~/.ssh/id_deploy "${PROD_SSH_USER:-root}@${PROD_SSH_HOST}" \
-        "umask 077 && TMP_ENV=\$(mktemp /tmp/flashchat-prod-env.XXXXXX) && trap 'rm -f \"\$TMP_ENV\"' EXIT && cat > \"\$TMP_ENV\" && cd '${PROD_APP_DIR}' && git fetch origin --tags && git checkout -f '${CI_COMMIT_SHA}' && IMAGE_TAG='${PROD_TAG}' STACK_NAME='${PROD_STACK_NAME}' ENV_FILE=\"\$TMP_ENV\" bash scripts/deploy-prod.sh"
+        "umask 077 && TMP_ENV=\$(mktemp /tmp/flashchat-prod-env.XXXXXX) && trap 'rm -f \"\$TMP_ENV\"' EXIT && cat > \"\$TMP_ENV\" && if [ ! -d '${PROD_APP_DIR}/.git' ]; then git clone git@gitlab.0voice.com:tulongqing/aichat.git '${PROD_APP_DIR}'; fi && cd '${PROD_APP_DIR}' && git remote set-url origin git@gitlab.0voice.com:tulongqing/aichat.git && git fetch origin --tags && git checkout -f '${CI_COMMIT_SHA}' && IMAGE_TAG='${PROD_TAG}' STACK_NAME='${PROD_STACK_NAME}' ENV_FILE=\"\$TMP_ENV\" bash scripts/deploy-prod.sh"
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_TAG =~ /^v/'

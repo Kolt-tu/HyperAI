@@ -10,6 +10,7 @@ STACK_DIR="$ROOT_DIR/ai-chat-stack"
 STACK_NAME="${STACK_NAME:-aichat}"
 IMAGE_TAG="${IMAGE_TAG:-1.0.0}"
 PROD_PUBLISH_PORT="${PROD_PUBLISH_PORT:-7080}"
+KVSTORE_PUBLISH_PORT="${KVSTORE_PUBLISH_PORT:-2000}"
 SKIP_BUILD="${SKIP_BUILD:-false}"
 CLEAN_RENDERED="${CLEAN_RENDERED:-true}"
 ENV_FILE="${ENV_FILE:-}"
@@ -28,7 +29,7 @@ trap cleanup EXIT
 echo ">>> [1/5] 渲染 FlashChat 生产配置（动态注入密钥，不落入 Git）..."
 bash "$ROOT_DIR/scripts/render-config.sh" prod "$ENV_FILE"
 CONFIG_HASH="$(cat "$STACK_DIR/configs/prod/.config_hash")"
-export IMAGE_TAG CONFIG_HASH PROD_PUBLISH_PORT
+export IMAGE_TAG CONFIG_HASH PROD_PUBLISH_PORT KVSTORE_PUBLISH_PORT
 
 if [[ "$SKIP_BUILD" != "true" ]]; then
   echo ">>> [2/5] 构建 FlashChat 全部 5 个微服务镜像 (TAG=${IMAGE_TAG}) ..."

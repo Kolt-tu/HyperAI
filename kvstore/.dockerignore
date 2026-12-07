@@ -7,3 +7,6 @@ ebpf_sync
 *.rdb
 *.log
 .git
+readme_picture
+tests
+README.md
