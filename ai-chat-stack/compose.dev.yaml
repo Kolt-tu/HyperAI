@@ -11,6 +11,8 @@ services:
     image: localhost/aichat/kvstore:${IMAGE_TAG:-dev}
     build:
       context: ../kvstore
+    ports:
+      - "${DEV_KVSTORE_PORT:-12000}:2000"
     volumes:
       - kvstore_dev_data:/app/data
       - ./configs/dev/kvstore.conf:/app/kvstore.conf:ro

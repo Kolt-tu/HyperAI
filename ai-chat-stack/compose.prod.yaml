@@ -12,6 +12,8 @@ services:
     image: localhost/aichat/kvstore:${IMAGE_TAG:-1.0.0}
     networks:
       - ai-chat-net
+    ports:
+      - "${KVSTORE_PUBLISH_PORT:-2000}:2000"
     volumes:
       - kvstore_data:/app/data
     configs:

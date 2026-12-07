@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <fnmatch.h>
 
 #if ENABLE_ARRAY
 kvs_array_t global_array = {0};
@@ -1538,6 +1539,39 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         long long cnt = 0;
         kvs_foreach(count_visit, &cnt);
         return out_int(o, cnt);
+    }
+
+    if (strcasecmp(cmd, "KEYS") == 0) {
+        if (argc != 2) return wrong_args(o, cmd);
+        const char *pat = argv[1];
+        /* 仅遍历默认 Hash 引擎中的活跃未过期 Key，兼容 redis-cli KEYS * / KEYS qa:* / KEYS stats:* */
+        size_t cap = 256, cnt = 0;
+        char **matched = (char **)malloc(cap * sizeof(char *));
+        if (!matched) return out_error(o, "ERR out of memory");
+        for (int i = 0; i < global_hash.max_slots; i++) {
+            hashnode_t *cur = global_hash.nodes[i];
+            while (cur) {
+                hashnode_t *nxt = cur->next;
+                if (cur->key && !kvs_expire_check_and_purge(cur->key)) {
+                    if (fnmatch(pat, cur->key, 0) == 0) {
+                        if (cnt >= cap) {
+                            cap *= 2;
+                            char **tmp = (char **)realloc(matched, cap * sizeof(char *));
+                            if (!tmp) { free(matched); return out_error(o, "ERR out of memory"); }
+                            matched = tmp;
+                        }
+                        matched[cnt++] = cur->key;
+                    }
+                }
+                cur = nxt;
+            }
+        }
+        out_fmt(o, "*%zu\r\n", cnt);
+        for (size_t i = 0; i < cnt; i++) {
+            out_bulk(o, matched[i], (int)strlen(matched[i]));
+        }
+        free(matched);
+        return;
     }
 
     if (strcasecmp(cmd, "DEBUG") == 0 && argc == 2 && strcasecmp(argv[1], "DIGEST") == 0) {

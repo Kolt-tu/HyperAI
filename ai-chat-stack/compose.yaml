@@ -5,6 +5,8 @@ services:
     image: localhost/aichat/kvstore:1.0.0
     networks:
       - ai-chat-net
+    ports:
+      - "2000:2000"
     volumes:
       - kvstore_data:/app/data
     configs:
