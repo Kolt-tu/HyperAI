@@ -98,16 +98,10 @@ def embed_text(text: str):
 
 
 def num_tokens_from_messages(messages, model="gpt-3.5-turbo"):
-    """计算 ChatML 格式消息列表占用的总 Token 数，兼容所有主流大模型。"""
-    if model in encoding_cache:
-        encoding = encoding_cache[model]
-    else:
-        try:
-            encoding = tiktoken.encoding_for_model(model)
-        except KeyError:
-            # 对 gpt-5.6-luna / deepseek 等新模型降级使用通用 cl100k_base 编码
-            encoding = tiktoken.get_encoding("cl100k_base")
-        encoding_cache[model] = encoding
+    """计算 ChatML 格式消息列表占用的总 Token 数，直接使用预烘焙离线 cl100k_base 编码，彻底避免运行期外网下载超时。"""
+    if "cl100k_base" not in encoding_cache:
+        encoding_cache["cl100k_base"] = tiktoken.get_encoding("cl100k_base")
+    encoding = encoding_cache["cl100k_base"]
 
     num_tokens = 0
     for message in messages:

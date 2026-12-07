@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -158,7 +159,6 @@ func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream
 	req = openai.ChatCompletionRequest{
 		Model:            a.openaiConf.Model,
 		Messages:         []openai.ChatCompletionMessage{currMessage},
-		MaxTokens:        a.openaiConf.MinResponseTokens,
 		Temperature:      a.openaiConf.Temperature,
 		TopP:             a.openaiConf.TopP,
 		PresencePenalty:  a.openaiConf.PresencePenalty,
@@ -178,7 +178,14 @@ func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream
 	if avail < 512 {
 		avail = 512
 	}
-	req.MaxTokens = avail
+	// GPT-5/6 与 o1/o3/o4 系列要求使用 MaxCompletionTokens，其余模型使用 MaxTokens
+	lowerModel := strings.ToLower(a.openaiConf.Model)
+	if strings.HasPrefix(lowerModel, "gpt-5") || strings.HasPrefix(lowerModel, "gpt-6") ||
+		strings.HasPrefix(lowerModel, "o1") || strings.HasPrefix(lowerModel, "o3") || strings.HasPrefix(lowerModel, "o4") {
+		req.MaxCompletionTokens = avail
+	} else {
+		req.MaxTokens = avail
+	}
 	return
 }
 
