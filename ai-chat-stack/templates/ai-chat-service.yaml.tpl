@@ -10,26 +10,22 @@ chat:
   base_url: "${LLM_BASE_URL}"
   proxy_url: "${LLM_PROXY_URL}"
   model: "${LLM_MODEL}"
-  max_tokens: 4096
-  temperature: 0.8
+  max_tokens: 8192
+  temperature: 0.7
   top_p: 0.9
   presence_penalty: 0
   frequency_penalty: 0
-  bot_desc: "你是一个专业的 AI 助手，请用清晰、简洁的中文回答用户问题。"
-  min_response_tokens: 2048
+  bot_desc: "你是 FlashChat，由自研 FlashKV 存储与语义向量引擎驱动的极速 AI 助手，请用清晰、简洁、准确的中文回答问题。"
+  min_response_tokens: 4096
   context_ttl: 1800
   context_len: 4
-# 宿主机或 Dev 容器 MySQL（已彻底移除外部 Redis）
-mysql:
-  dsn: "${MYSQL_USER}:${MYSQL_PWD}@tcp(${MYSQL_HOST}:${MYSQL_PORT})/${MYSQL_DB}?collation=utf8mb4_unicode_ci&charset=utf8mb4"
-  maxLifeTime: 3600
-  maxOpenConn: 10
-  maxIdleConn: 5
-# 自研 kvstore 全面取代 Redis（同时承接 1800s TTL 多轮上下文链表 + 永久精确问答缓存）
+# 纯自研单引擎：FlashKV 统一承接精确缓存、原生语义向量检索、多轮上下文、对话账本与 Token 统计
 kvstore:
   host: "kvstore"
   port: 2000
   enable_cache: ${KVSTORE_ENABLE_CACHE}
+  enable_semantic: ${KVSTORE_ENABLE_SEMANTIC}
+  semantic_threshold: ${SEMANTIC_THRESHOLD}
 dependOn:
   sensitive:
     address: "sensitive:50053"
@@ -39,8 +35,3 @@ dependOn:
     accessToken: "${FILTER_TOKEN}"
   tokenizer:
     address: "http://tokenizer:3002"
-vectorDB:
-  url: "${ZILLIZ_URL}"
-  token: "${ZILLIZ_TOKEN}"
-  collection: "${ZILLIZ_COLLECTION}"
-  timeout: 15

@@ -11,8 +11,10 @@ import (
 	keywords_proto "ai-chat-service/services/keywords-filter/proto"
 	"ai-chat-service/services/tokenizer"
 	"context"
+	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +22,27 @@ import (
 )
 
 const ChatPrimedTokens = 2
+
+// 全局复用 HTTP/2 Keep-Alive 连接池，消除每次请求重复 TCP + TLS 握手耗时（显著降低首字延迟）
+var (
+	sharedLLMHTTPClient = &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   10 * time.Second,
+				KeepAlive: 60 * time.Second,
+			}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			MaxIdleConnsPerHost:   20,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		},
+	}
+	proxyClientsMu sync.Mutex
+	proxyClients   = map[string]*http.Client{}
+)
 
 type openaiConf struct {
 	ApiKey            string
@@ -100,13 +123,29 @@ func (a *app) getOpenaiClient() *openai.Client {
 	cfg := openai.DefaultConfig(a.openaiConf.ApiKey)
 	cfg.BaseURL = a.openaiConf.BaseUrl
 	if a.openaiConf.ProxyUrl != "" {
-		if proxyURL, err := url.Parse(a.openaiConf.ProxyUrl); err != nil {
-			log.Error("invalid chat.proxy_url: ", err)
-		} else {
-			cfg.HTTPClient = &http.Client{
-				Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		proxyClientsMu.Lock()
+		hc, ok := proxyClients[a.openaiConf.ProxyUrl]
+		if !ok {
+			if proxyURL, err := url.Parse(a.openaiConf.ProxyUrl); err == nil {
+				hc = &http.Client{
+					Transport: &http.Transport{
+						Proxy:               http.ProxyURL(proxyURL),
+						ForceAttemptHTTP2:   true,
+						MaxIdleConns:        50,
+						MaxIdleConnsPerHost: 10,
+						IdleConnTimeout:     90 * time.Second,
+					},
+				}
+				proxyClients[a.openaiConf.ProxyUrl] = hc
+			} else {
+				log.Error("invalid chat.proxy_url: ", err)
+				hc = sharedLLMHTTPClient
 			}
 		}
+		proxyClientsMu.Unlock()
+		cfg.HTTPClient = hc
+	} else {
+		cfg.HTTPClient = sharedLLMHTTPClient
 	}
 	return openai.NewClientWithConfig(cfg)
 }
@@ -135,7 +174,11 @@ func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream
 		log.Error(err)
 		return
 	}
-	req.MaxTokens = a.openaiConf.MaxTokens - tokens
+	avail := a.openaiConf.MaxTokens - tokens
+	if avail < 512 {
+		avail = 512
+	}
+	req.MaxTokens = avail
 	return
 }
 
@@ -193,7 +236,7 @@ func (a *app) getContext(pid string) []*chat_context.ChatMessage {
 	for i := 0; i < maxLen && key != ""; i++ {
 		value, err := a.contextCache.Get(key)
 		if err != nil {
-			log.Error("读取 kvstore 上下文失败: ", err)
+			log.Error("读取 FlashKV 上下文失败: ", err)
 			return list
 		}
 		if value == nil {
@@ -222,13 +265,13 @@ func (a *app) sensitive(in *proto.ChatCompletionRequest) (bool, string, error) {
 	return true, "", nil
 }
 
-func (a *app) keywords(in *proto.ChatCompletionRequest) []string {
+func (a *app) keywords(text string) []string {
 	pool := keywords_filter.GetKeywordsClientPool()
 	conn := pool.Get()
 	defer pool.Put(conn)
 
 	ctx := services.AppendBearerTokenToContext(context.Background(), config.GetConfig().DependOn.Keywords.AccessToken)
-	res, err := keywords_proto.NewFilterClient(conn).FindAll(ctx, &keywords_proto.FilterReq{Text: in.Message})
+	res, err := keywords_proto.NewFilterClient(conn).FindAll(ctx, &keywords_proto.FilterReq{Text: text})
 	if err != nil {
 		log.Error("关键词服务调用失败: ", err)
 		return []string{}
@@ -256,24 +299,28 @@ func (a *app) buildChatCompletionResponse(msg string) *proto.ChatCompletionRespo
 	}
 }
 
-func (a *app) buildChatCompletionStreamResponseList(id, msg string) []*proto.ChatCompletionStreamResponse {
-	list := make([]*proto.ChatCompletionStreamResponse, 0)
-	for _, ch := range msg {
-		list = append(list, &proto.ChatCompletionStreamResponse{
-			Id:      id,
-			Object:  "chat.completion.chunk",
-			Created: time.Now().Unix(),
-			Model:   a.openaiConf.Model,
-			Choices: []*proto.ChatCompletionStreamChoice{
-				{
-					Index: 0,
-					Delta: &proto.ChatCompletionStreamChoiceDelta{
-						Role:    openai.ChatMessageRoleAssistant,
-						Content: string(ch),
-					},
+func (a *app) buildStreamChunk(id, content, finishReason string) *proto.ChatCompletionStreamResponse {
+	return &proto.ChatCompletionStreamResponse{
+		Id:      id,
+		Object:  "chat.completion.chunk",
+		Created: time.Now().Unix(),
+		Model:   a.openaiConf.Model,
+		Choices: []*proto.ChatCompletionStreamChoice{
+			{
+				Index: 0,
+				Delta: &proto.ChatCompletionStreamChoiceDelta{
+					Content: content,
+					Role:    openai.ChatMessageRoleAssistant,
 				},
+				FinishReason: finishReason,
 			},
-		})
+		},
 	}
+}
+
+func (a *app) buildChatCompletionStreamResponseList(id, msg string) []*proto.ChatCompletionStreamResponse {
+	list := make([]*proto.ChatCompletionStreamResponse, 0, 2)
+	list = append(list, a.buildStreamChunk(id, msg, ""))
+	list = append(list, a.buildStreamChunk(id, "", "stop"))
 	return list
 }

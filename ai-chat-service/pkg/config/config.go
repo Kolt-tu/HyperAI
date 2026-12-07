@@ -31,16 +31,12 @@ type Config struct {
 		ContextTTL        int     `mapstructure:"context_ttl"`
 		ContextLen        int     `mapstructure:"context_len"`
 	}
-	Mysql struct {
-		DSN         string
-		MaxLifeTime int
-		MaxOpenConn int
-		MaxIdleConn int
-	}
 	KVStore struct {
-		Host        string `mapstructure:"host"`
-		Port        int    `mapstructure:"port"`
-		EnableCache bool   `mapstructure:"enable_cache"`
+		Host              string  `mapstructure:"host"`
+		Port              int     `mapstructure:"port"`
+		EnableCache       bool    `mapstructure:"enable_cache"`
+		EnableSemantic    bool    `mapstructure:"enable_semantic"`
+		SemanticThreshold float64 `mapstructure:"semantic_threshold"`
 	} `mapstructure:"kvstore"`
 	DependOn struct {
 		Sensitive struct {
@@ -55,14 +51,6 @@ type Config struct {
 			Address string
 		}
 	}
-	VectorDB struct {
-		Url        string `mapstructure:"url"`
-		Token      string `mapstructure:"token"`
-		Username   string `mapstructure:"username"`
-		Pwd        string `mapstructure:"pwd"`
-		Collection string `mapstructure:"collection"`
-		Timeout    int    `mapstructure:"timeout"`
-	} `mapstructure:"vectorDB"`
 }
 
 var conf *Config
@@ -76,6 +64,10 @@ func InitConfig(filePath string) {
 	conf = &Config{}
 	if err := v.Unmarshal(conf); err != nil {
 		log.Fatal("解析配置失败: ", err)
+	}
+	// 默认开启语义缓存，余弦相似度阈值默认 0.85
+	if conf.KVStore.SemanticThreshold <= 0 || conf.KVStore.SemanticThreshold > 1 {
+		conf.KVStore.SemanticThreshold = 0.85
 	}
 }
 

@@ -9,27 +9,23 @@ chat:
   api_key: "REPLACE_WITH_RELAY_API_KEY"
   base_url: "https://codeapi.icu/v1"
   proxy_url: ""
-  model: "deepseek-flash"
-  max_tokens: 4096
-  temperature: 0.8
+  model: "gpt-5.6-luna"
+  max_tokens: 8192
+  temperature: 0.7
   top_p: 0.9
   presence_penalty: 0
   frequency_penalty: 0
-  bot_desc: "你是一个专业的 AI 助手，请用清晰、简洁的中文回答用户问题。"
-  min_response_tokens: 2048
+  bot_desc: "你是 FlashChat，由自研 FlashKV 存储与语义向量引擎驱动的极速 AI 助手，请用清晰、简洁、准确的中文回答问题。"
+  min_response_tokens: 4096
   context_ttl: 1800
   context_len: 4
-# 宿主机仅需 MySQL（经 docker_gwbridge 网关 IP 如 172.18.0.1 访问），已彻底移除外部 Redis！
-mysql:
-  dsn: "root:REPLACE_WITH_MYSQL_PWD@tcp(172.18.0.1:3306)/ai_chat?collation=utf8mb4_unicode_ci&charset=utf8mb4"
-  maxLifeTime: 3600
-  maxOpenConn: 10
-  maxIdleConn: 5
-# 自研 kvstore 全面取代 Redis（同时承接 1800s TTL 多轮上下文链表 + 永久精确问答缓存）
+# 零外部数据库（无 MySQL / 无 Redis / 无云向量库），全部由自研 C 语言 FlashKV 一体化承载
 kvstore:
   host: "kvstore"
   port: 2000
   enable_cache: true
+  enable_semantic: true
+  semantic_threshold: 0.85
 dependOn:
   sensitive:
     address: "sensitive:50053"
@@ -39,8 +35,3 @@ dependOn:
     accessToken: "REPLACE_WITH_INTERNAL_TOKEN"
   tokenizer:
     address: "http://tokenizer:3002"
-vectorDB:
-  url: "REPLACE_WITH_ZILLIZ_ENDPOINT"
-  token: "REPLACE_WITH_ZILLIZ_TOKEN"
-  collection: "chat_records"
-  timeout: 15

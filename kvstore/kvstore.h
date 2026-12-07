@@ -198,4 +198,17 @@ void  kvs_skiptable_destroy(kvs_skiptable_t *sl);
 int   kvs_skiptable_exist(kvs_skiptable_t *sl, const char *key);
 #endif
 
+/* ---------------- 5. FlashKV 原生向量检索引擎（余弦相似度 Top-K） ---------------- */
+typedef struct {
+    const char *key;
+    float       score;
+} kvs_vec_match_t;
+
+void   kvs_vector_init(void);
+void   kvs_vector_destroy(void);
+size_t kvs_vector_count(void);
+int    kvs_vector_upsert(const char *key, const char *csv);
+int    kvs_vector_del(const char *key);
+int    kvs_vector_search(const char *csv, int topk, float min_score, kvs_vec_match_t *out, int max_out);
+
 #endif /* __KV_STORE_H__ */

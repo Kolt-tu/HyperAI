@@ -5,14 +5,66 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
-const ContextPrefix = "ai_chat_service_"
+const (
+	ContextPrefix      = "ai_chat_service_"
+	keyTokensConsumed  = "stats:tokens_consumed"
+	keyTokensSaved     = "stats:tokens_saved"
+	keyLLMCalls        = "stats:llm_calls"
+	keyExactHits       = "stats:exact_hits"
+	keySemanticHits    = "stats:semantic_hits"
+	keyTotalRecords    = "stats:total_records"
+	keyRecordSeq       = "rec:seq"
+)
 
-// KVStorePool 基于 sync.Pool 复用面向自研 C 语言 kvstore 的零依赖 RESP2 长连接池
+// CachedQA 统一存储在 FlashKV 中的结构化问答缓存条目（含 Token 元数据用于统计节省量）
+type CachedQA struct {
+	Question         string `json:"q"`
+	Answer           string `json:"a"`
+	PromptTokens     int    `json:"pt"`
+	CompletionTokens int    `json:"ct"`
+	TotalTokens      int    `json:"tt"`
+	Model            string `json:"m"`
+	CreatedAt        int64  `json:"ts"`
+}
+
+// ChatRecord 全量对话账本记录（直接持久化到 FlashKV，彻底取代 MySQL）
+type ChatRecord struct {
+	ID              int64    `json:"id"`
+	UserMsg         string   `json:"user_msg"`
+	UserMsgTokens   int      `json:"user_msg_tokens"`
+	UserMsgKeywords []string `json:"user_msg_keywords"`
+	AIMsg           string   `json:"ai_msg"`
+	AIMsgTokens     int      `json:"ai_msg_tokens"`
+	ReqTokens       int      `json:"req_tokens"`
+	Source          string   `json:"source"` // llm / exact_cache / semantic_cache
+	Model           string   `json:"model"`
+	CreatedAt       int64    `json:"created_at"`
+}
+
+// StatsSnapshot FlashChat + FlashKV 实时统计快照
+type StatsSnapshot struct {
+	Product        string  `json:"product"`
+	Engine         string  `json:"engine"`
+	TokensConsumed int64   `json:"tokens_consumed"`
+	TokensSaved    int64   `json:"tokens_saved"`
+	TokenSaveRate  float64 `json:"token_save_rate"`
+	LLMCalls       int64   `json:"llm_calls"`
+	ExactHits      int64   `json:"exact_hits"`
+	SemanticHits   int64   `json:"semantic_hits"`
+	CacheHitRate   float64 `json:"cache_hit_rate"`
+	TotalRecords   int64   `json:"total_records"`
+	VectorCount    int64   `json:"vector_count"`
+}
+
+// KVStorePool 基于 sync.Pool 复用面向自研 C 语言 FlashKV 的零依赖 RESP2 长连接池
 type KVStorePool interface {
 	Get() *Client
 	Put(client *Client)
@@ -54,7 +106,7 @@ func (p *kvstorePool) Put(client *Client) {
 
 var pool KVStorePool
 
-// InitKVStore 初始化自研 kvstore 连接池（彻底零 Redis 依赖，同时承载多轮上下文 SETEX 与永久问答缓存 SET）
+// InitKVStore 初始化自研 FlashKV 连接池（内置启动重试，彻底零 Redis / MySQL / 外部向量库依赖）
 func InitKVStore(cnf *config.Config) {
 	if cnf.KVStore.Host == "" || cnf.KVStore.Port == 0 {
 		panic("kvstore.host 与 kvstore.port 不能为空")
@@ -66,17 +118,25 @@ func InitKVStore(cnf *config.Config) {
 			return p.dialOrNil()
 		},
 	}
-	// Fail-Fast 启动连通性校验
-	c, err := Dial(addr)
-	if err != nil {
-		panic(fmt.Errorf("kvstore connect failed (%s): %w", addr, err))
+
+	var lastErr error
+	for i := 0; i < 15; i++ {
+		c, err := Dial(addr)
+		if err == nil {
+			if pingErr := c.Ping(context.Background()); pingErr == nil {
+				p.Put(c)
+				pool = p
+				return
+			} else {
+				_ = c.Close()
+				lastErr = pingErr
+			}
+		} else {
+			lastErr = err
+		}
+		time.Sleep(1 * time.Second)
 	}
-	if err := c.Ping(context.Background()); err != nil {
-		_ = c.Close()
-		panic(fmt.Errorf("kvstore ping failed (%s): %w", addr, err))
-	}
-	p.Put(c)
-	pool = p
+	panic(fmt.Errorf("FlashKV connect failed after retries (%s): %w", addr, lastErr))
 }
 
 func GetPool() KVStorePool {
@@ -102,35 +162,200 @@ func BuildKey(question string) string {
 	return "qa:sha256:" + hex.EncodeToString(sum[:])
 }
 
-// GetAnswer 根据问题从自研 kvstore 中查询精确问答缓存
-func GetAnswer(ctx context.Context, question string) (string, bool, error) {
+func decodeCachedQA(raw string) *CachedQA {
+	qa := &CachedQA{}
+	if strings.HasPrefix(strings.TrimSpace(raw), "{") {
+		if err := json.Unmarshal([]byte(raw), qa); err == nil && qa.Answer != "" {
+			return qa
+		}
+	}
+	// 向下兼容旧版纯文本 qa: 缓存条目
+	return &CachedQA{Answer: raw}
+}
+
+// GetExactQA 精确查询 FlashKV 问答缓存
+func GetExactQA(ctx context.Context, question string) (*CachedQA, bool, error) {
 	if pool == nil {
-		return "", false, nil
+		return nil, false, nil
 	}
 	c := pool.Get()
 	if c == nil {
-		return "", false, fmt.Errorf("kvstore: failed to dial")
+		return nil, false, fmt.Errorf("flashkv: failed to dial")
 	}
 	defer pool.Put(c)
 	val, err := c.Get(ctx, BuildKey(question))
 	if err == ErrNil {
-		return "", false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return nil, false, err
 	}
-	return val, true, nil
+	if strings.TrimSpace(val) == "" {
+		return nil, false, nil
+	}
+	return decodeCachedQA(val), true, nil
 }
 
-// SaveQA 将“问题 -> 回答”永久写入自研 kvstore（通过 journal.aof 增量持久化）
-func SaveQA(ctx context.Context, question, answer string) error {
-	if pool == nil {
+// SearchSemanticQA 调用 FlashKV 原生 VSEARCH 余弦相似度检索近似语义缓存
+func SearchSemanticQA(ctx context.Context, vec []float32, threshold float32) (*CachedQA, float32, bool, error) {
+	if pool == nil || len(vec) == 0 {
+		return nil, 0, false, nil
+	}
+	c := pool.Get()
+	if c == nil {
+		return nil, 0, false, fmt.Errorf("flashkv: failed to dial")
+	}
+	defer pool.Put(c)
+
+	matches, err := c.VSearch(ctx, 1, threshold, vec)
+	if err != nil || len(matches) == 0 {
+		return nil, 0, false, err
+	}
+	best := matches[0]
+	raw, err := c.Get(ctx, best.Key)
+	if err == ErrNil || err != nil || strings.TrimSpace(raw) == "" {
+		return nil, 0, false, err
+	}
+	return decodeCachedQA(raw), best.Score, true, nil
+}
+
+// SaveQAWithVector 将精确问答缓存与语义向量原子写入 FlashKV（持久化进 journal.aof）
+func SaveQAWithVector(ctx context.Context, semKey string, qa *CachedQA, vec []float32) error {
+	if pool == nil || qa == nil || strings.TrimSpace(qa.Answer) == "" {
 		return nil
 	}
 	c := pool.Get()
 	if c == nil {
-		return fmt.Errorf("kvstore: failed to dial")
+		return fmt.Errorf("flashkv: failed to dial")
 	}
 	defer pool.Put(c)
-	return c.Set(ctx, BuildKey(question), answer)
+
+	bts, err := json.Marshal(qa)
+	if err != nil {
+		return err
+	}
+	payload := string(bts)
+	if err := c.Set(ctx, BuildKey(qa.Question), payload); err != nil {
+		return err
+	}
+	if len(vec) > 0 && semKey != "" {
+		if err := c.Set(ctx, semKey, payload); err != nil {
+			return err
+		}
+		if err := c.VSet(ctx, semKey, vec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SaveChatRecord 将完整对话记录写入 FlashKV（完全取代 MySQL chat_records 表）
+func SaveChatRecord(ctx context.Context, rec *ChatRecord) (int64, error) {
+	if pool == nil || rec == nil {
+		return 0, nil
+	}
+	c := pool.Get()
+	if c == nil {
+		return 0, fmt.Errorf("flashkv: failed to dial")
+	}
+	defer pool.Put(c)
+
+	id, err := c.IncrBy(ctx, keyRecordSeq, 1)
+	if err != nil {
+		return 0, err
+	}
+	rec.ID = id
+	bts, err := json.Marshal(rec)
+	if err != nil {
+		return id, err
+	}
+	if err := c.Set(ctx, fmt.Sprintf("rec:%d", id), string(bts)); err != nil {
+		return id, err
+	}
+	_, _ = c.IncrBy(ctx, keyTotalRecords, 1)
+	return id, nil
+}
+
+// RecordLLMUsage 记录一次公有大模型调用消耗的 Tokens
+func RecordLLMUsage(ctx context.Context, totalTokens int) {
+	if pool == nil {
+		return
+	}
+	c := pool.Get()
+	if c == nil {
+		return
+	}
+	defer pool.Put(c)
+	_, _ = c.IncrBy(ctx, keyLLMCalls, 1)
+	if totalTokens > 0 {
+		_, _ = c.IncrBy(ctx, keyTokensConsumed, int64(totalTokens))
+	}
+}
+
+// RecordCacheHit 记录一次精确或语义缓存命中及节省的 Tokens
+func RecordCacheHit(ctx context.Context, isSemantic bool, savedTokens int) {
+	if pool == nil {
+		return
+	}
+	c := pool.Get()
+	if c == nil {
+		return
+	}
+	defer pool.Put(c)
+	if isSemantic {
+		_, _ = c.IncrBy(ctx, keySemanticHits, 1)
+	} else {
+		_, _ = c.IncrBy(ctx, keyExactHits, 1)
+	}
+	if savedTokens > 0 {
+		_, _ = c.IncrBy(ctx, keyTokensSaved, int64(savedTokens))
+	}
+}
+
+func getInt64Key(ctx context.Context, c *Client, key string) int64 {
+	v, err := c.Get(ctx, key)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// GetStats 从 FlashKV 读取实时累计 Token 消耗、节省与缓存命中统计
+func GetStats(ctx context.Context) (*StatsSnapshot, error) {
+	snap := &StatsSnapshot{
+		Product: "FlashChat",
+		Engine:  "FlashKV",
+	}
+	if pool == nil {
+		return snap, nil
+	}
+	c := pool.Get()
+	if c == nil {
+		return snap, fmt.Errorf("flashkv: failed to dial")
+	}
+	defer pool.Put(c)
+
+	snap.TokensConsumed = getInt64Key(ctx, c, keyTokensConsumed)
+	snap.TokensSaved = getInt64Key(ctx, c, keyTokensSaved)
+	snap.LLMCalls = getInt64Key(ctx, c, keyLLMCalls)
+	snap.ExactHits = getInt64Key(ctx, c, keyExactHits)
+	snap.SemanticHits = getInt64Key(ctx, c, keySemanticHits)
+	snap.TotalRecords = getInt64Key(ctx, c, keyTotalRecords)
+	if vs, err := c.VSize(ctx); err == nil {
+		snap.VectorCount = vs
+	}
+
+	totalTok := snap.TokensConsumed + snap.TokensSaved
+	if totalTok > 0 {
+		snap.TokenSaveRate = float64(snap.TokensSaved) * 100.0 / float64(totalTok)
+	}
+	totalReq := snap.LLMCalls + snap.ExactHits + snap.SemanticHits
+	if totalReq > 0 {
+		snap.CacheHitRate = float64(snap.ExactHits+snap.SemanticHits) * 100.0 / float64(totalReq)
+	}
+	return snap, nil
 }

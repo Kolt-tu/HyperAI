@@ -112,6 +112,9 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 		}
 		if len(rsp.Choices) > 0 && rsp.Choices[0].Delta != nil {
 			content := rsp.Choices[0].Delta.Content
+			if content == "" && rsp.Choices[0].FinishReason == "" {
+				continue
+			}
 			result.Delta = content
 			if content != "" {
 				result.Text += content

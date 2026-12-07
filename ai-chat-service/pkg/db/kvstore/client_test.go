@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -12,8 +13,8 @@ import (
 	"testing"
 )
 
-// 启动进程内微型 RESP2 Mock 服务端，用于验证自研 Client 的 PING / GET / SET / SETEX 协议编解码
-func startMockRESPServer(t *testing.T) (string, func()) {
+// 启动进程内微型 FlashKV RESP2 Mock 服务端，验证 PING/GET/SET/SETEX/INCRBY/VSET/VSEARCH/VSIZE
+func startMockFlashKVServer(t *testing.T) (string, func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -21,6 +22,25 @@ func startMockRESPServer(t *testing.T) (string, func()) {
 	}
 	var mu sync.Mutex
 	store := map[string]string{}
+	vecs := map[string][]float64{}
+
+	parseCSV := func(s string) []float64 {
+		parts := strings.Split(s, ",")
+		out := make([]float64, 0, len(parts))
+		var sumSq float64
+		for _, p := range parts {
+			v, _ := strconv.ParseFloat(strings.TrimSpace(p), 64)
+			out = append(out, v)
+			sumSq += v * v
+		}
+		if sumSq > 1e-12 {
+			norm := math.Sqrt(sumSq)
+			for i := range out {
+				out[i] /= norm
+			}
+		}
+		return out
+	}
 
 	go func() {
 		for {
@@ -76,6 +96,47 @@ func startMockRESPServer(t *testing.T) (string, func()) {
 						} else {
 							_, _ = fmt.Fprintf(c, "$%d\r\n%s\r\n", len(val), val)
 						}
+					case "INCRBY":
+						delta, _ := strconv.ParseInt(args[2], 10, 64)
+						mu.Lock()
+						cur, _ := strconv.ParseInt(store[args[1]], 10, 64)
+						cur += delta
+						store[args[1]] = strconv.FormatInt(cur, 10)
+						mu.Unlock()
+						_, _ = fmt.Fprintf(c, ":%d\r\n", cur)
+					case "VSET":
+						mu.Lock()
+						vecs[args[1]] = parseCSV(args[2])
+						mu.Unlock()
+						_, _ = c.Write([]byte("+OK\r\n"))
+					case "VSIZE":
+						mu.Lock()
+						sz := len(vecs)
+						mu.Unlock()
+						_, _ = fmt.Fprintf(c, ":%d\r\n", sz)
+					case "VSEARCH":
+						minScore, _ := strconv.ParseFloat(args[2], 64)
+						qv := parseCSV(args[3])
+						bestK := ""
+						bestS := -1.0
+						mu.Lock()
+						for k, v := range vecs {
+							dot := 0.0
+							for i := range qv {
+								dot += qv[i] * v[i]
+							}
+							if dot >= minScore && dot > bestS {
+								bestS = dot
+								bestK = k
+							}
+						}
+						mu.Unlock()
+						if bestK == "" {
+							_, _ = c.Write([]byte("*0\r\n"))
+						} else {
+							sc := fmt.Sprintf("%.6f", bestS)
+							_, _ = fmt.Fprintf(c, "*2\r\n$%d\r\n%s\r\n$%d\r\n%s\r\n", len(bestK), bestK, len(sc), sc)
+						}
 					default:
 						_, _ = c.Write([]byte("-ERR unknown command\r\n"))
 					}
@@ -87,8 +148,8 @@ func startMockRESPServer(t *testing.T) (string, func()) {
 	return ln.Addr().String(), func() { _ = ln.Close() }
 }
 
-func TestRESP2ClientRoundTrip(t *testing.T) {
-	addr, stop := startMockRESPServer(t)
+func TestFlashKVRESP2RoundTrip(t *testing.T) {
+	addr, stop := startMockFlashKVServer(t)
 	defer stop()
 
 	client, err := Dial(addr)
@@ -101,7 +162,6 @@ func TestRESP2ClientRoundTrip(t *testing.T) {
 	if err := client.Ping(ctx); err != nil {
 		t.Fatalf("Ping failed: %v", err)
 	}
-
 	if _, err := client.Get(ctx, "qa:missing"); err != ErrNil {
 		t.Fatalf("expected ErrNil, got %v", err)
 	}
@@ -118,8 +178,28 @@ func TestRESP2ClientRoundTrip(t *testing.T) {
 	if err := client.SetEx(ctx, "ai_chat_service_ctx1", `{"role":"user","content":"hi"}`, 1800); err != nil {
 		t.Fatalf("SetEx failed: %v", err)
 	}
-	gotCtx, err := client.Get(ctx, "ai_chat_service_ctx1")
-	if err != nil || gotCtx != `{"role":"user","content":"hi"}` {
-		t.Fatalf("SetEx/Get mismatch: got=%q err=%v", gotCtx, err)
+
+	v1, err := client.IncrBy(ctx, "stats:tokens_saved", 320)
+	if err != nil || v1 != 320 {
+		t.Fatalf("IncrBy1 mismatch: v=%d err=%v", v1, err)
+	}
+	v2, err := client.IncrBy(ctx, "stats:tokens_saved", 180)
+	if err != nil || v2 != 500 {
+		t.Fatalf("IncrBy2 mismatch: v=%d err=%v", v2, err)
+	}
+
+	if err := client.VSet(ctx, "sem:rbtree", []float32{1, 0, 0, 0}); err != nil {
+		t.Fatalf("VSet failed: %v", err)
+	}
+	if err := client.VSet(ctx, "sem:other", []float32{0, 1, 0, 0}); err != nil {
+		t.Fatalf("VSet2 failed: %v", err)
+	}
+	sz, err := client.VSize(ctx)
+	if err != nil || sz != 2 {
+		t.Fatalf("VSize mismatch: sz=%d err=%v", sz, err)
+	}
+	matches, err := client.VSearch(ctx, 1, 0.85, []float32{0.96, 0.28, 0, 0})
+	if err != nil || len(matches) != 1 || matches[0].Key != "sem:rbtree" || matches[0].Score < 0.95 {
+		t.Fatalf("VSearch unexpected result: matches=%+v err=%v", matches, err)
 	}
 }

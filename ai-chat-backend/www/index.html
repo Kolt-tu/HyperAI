@@ -7,7 +7,7 @@
 	<link rel="apple-touch-icon" href="/favicon.ico">
 	<meta name="viewport"
 		content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, viewport-fit=cover" />
-	<title>零声教学AI助手（公测）</title>
+	<title>FlashChat · Powered by FlashKV</title>
   <script type="module" crossorigin src="/assets/index-79a31bf6.js"></script>
   <link rel="stylesheet" href="/assets/index-cb27c505.css">
 </head>
@@ -21,7 +21,6 @@
 				align-items: center;
 				height: 100vh;
 			}
-
 			.balls {
 				width: 4em;
 				display: flex;
@@ -29,46 +28,28 @@
 				align-items: center;
 				justify-content: space-between;
 			}
-
 			.balls div {
 				width: 0.8em;
 				height: 0.8em;
 				border-radius: 50%;
 				background-color: #4b9e5f;
 			}
-
 			.balls div:nth-of-type(1) {
 				transform: translateX(-100%);
 				animation: left-swing 0.5s ease-in alternate infinite;
 			}
-
 			.balls div:nth-of-type(3) {
 				transform: translateX(-95%);
 				animation: right-swing 0.5s ease-out alternate infinite;
 			}
-
 			@keyframes left-swing {
-
-				50%,
-				100% {
-					transform: translateX(95%);
-				}
+				50%, 100% { transform: translateX(95%); }
 			}
-
 			@keyframes right-swing {
-				50% {
-					transform: translateX(-95%);
-				}
-
-				100% {
-					transform: translateX(100%);
-				}
+				50%, 100% { transform: translateX(-95%); }
 			}
-
 			@media (prefers-color-scheme: dark) {
-				body {
-					background: #121212;
-				}
+				body { background: #121212; }
 			}
 		</style>
 		<div class="loading-wrap">
@@ -79,16 +60,36 @@
 			</div>
 		</div>
 	</div>
-	
-</body>
-<script>
-	var _hmt = _hmt || [];
-	(function () {
-	  const hm = document.createElement('script')
-	  hm.src = 'https://hm.baidu.com/hm.js?29783f1f3a946661c3d41e96752536d6'
-	  const s = document.getElementsByTagName('script')[0]
-	  s.parentNode.insertBefore(hm, s)
-	})()
-</script>
 
+	<!-- FlashChat · FlashKV 实时 Token 消耗与语义缓存节省监控条 -->
+	<div id="flashchat-hud" style="position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:9999;display:flex;align-items:center;gap:12px;padding:6px 14px;border-radius:999px;background:rgba(20,24,33,0.88);backdrop-filter:blur(8px);border:1px solid rgba(75,158,95,0.45);color:#e6edf3;font-size:12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,0.28);white-space:nowrap;">
+		<span style="font-weight:700;color:#4ade80;">⚡ FlashChat</span>
+		<span style="opacity:0.45;">|</span>
+		<span>引擎: <strong style="color:#60a5fa;">FlashKV</strong></span>
+		<span style="opacity:0.45;">|</span>
+		<span>消耗: <strong id="fc-consumed" style="color:#fbbf24;">0</strong> tok</span>
+		<span>节省: <strong id="fc-saved" style="color:#4ade80;">0</strong> tok (<span id="fc-rate">0.0%</span>)</span>
+		<span style="opacity:0.45;">|</span>
+		<span>命中: 精确 <strong id="fc-exact">0</strong> · 语义 <strong id="fc-sem">0</strong> · 向量 <strong id="fc-vec">0</strong></span>
+	</div>
+	<script>
+		(function () {
+			async function refreshStats() {
+				try {
+					const r = await fetch('/api/stats', { cache: 'no-store' });
+					if (!r.ok) return;
+					const d = await r.json();
+					document.getElementById('fc-consumed').textContent = (d.tokens_consumed || 0).toLocaleString();
+					document.getElementById('fc-saved').textContent = (d.tokens_saved || 0).toLocaleString();
+					document.getElementById('fc-rate').textContent = (d.token_save_rate || 0).toFixed(1) + '%';
+					document.getElementById('fc-exact').textContent = d.exact_hits || 0;
+					document.getElementById('fc-sem').textContent = d.semantic_hits || 0;
+					document.getElementById('fc-vec').textContent = d.vector_count || 0;
+				} catch (_) {}
+			}
+			refreshStats();
+			setInterval(refreshStats, 4000);
+		})();
+	</script>
+</body>
 </html>

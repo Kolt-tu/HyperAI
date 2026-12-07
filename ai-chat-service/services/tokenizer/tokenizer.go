@@ -17,7 +17,22 @@ type tokensInfo struct {
 	Msg    string `json:"msg"`
 }
 
-var httpClient = &http.Client{Timeout: 5 * time.Second}
+type embedResponse struct {
+	Code    int       `json:"code"`
+	Dim     int       `json:"dim"`
+	Backend string    `json:"backend"`
+	Vector  []float32 `json:"vector"`
+	Msg     string    `json:"msg"`
+}
+
+var httpClient = &http.Client{
+	Timeout: 8 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        50,
+		MaxIdleConnsPerHost: 20,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
 
 func GetTokens(message *openai.ChatCompletionMessage, model string) (int, error) {
 	cnf := config.GetConfig()
@@ -41,4 +56,29 @@ func GetTokens(message *openai.ChatCompletionMessage, model string) (int, error)
 		return 0, fmt.Errorf("tokenizer error: %s", info.Msg)
 	}
 	return info.Tokens, nil
+}
+
+// GetEmbedding 调用本地离线 ONNX bge-small-zh-v1.5 服务生成 512 维语义向量
+func GetEmbedding(text string) ([]float32, error) {
+	cnf := config.GetConfig()
+	url := fmt.Sprintf("%s/embed", cnf.DependOn.Tokenizer.Address)
+
+	body, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Post(url, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	info := &embedResponse{}
+	if err := json.NewDecoder(resp.Body).Decode(info); err != nil {
+		return nil, err
+	}
+	if info.Code != 200 || len(info.Vector) == 0 {
+		return nil, fmt.Errorf("embed error: %s", info.Msg)
+	}
+	return info.Vector, nil
 }

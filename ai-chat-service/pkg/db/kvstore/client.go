@@ -13,19 +13,25 @@ import (
 	"time"
 )
 
-// ErrNil 表示自研 kvstore 中不存在对应 Key（对应 RESP2 空响应 $-1\r\n）
-var ErrNil = errors.New("kvstore: nil")
+// ErrNil 表示自研 FlashKV 中不存在对应 Key（对应 RESP2 空响应 $-1\r\n）
+var ErrNil = errors.New("flashkv: nil")
 
 const defaultOpTimeout = 5 * time.Second
 
-// Client 是面向自研 C 语言 kvstore 的零第三方依赖纯标准库 RESP2 长连接客户端
+// VectorMatch 表示 FlashKV 原生 VSEARCH 返回的单条相似向量结果
+type VectorMatch struct {
+	Key   string
+	Score float32
+}
+
+// Client 是面向自研 C 语言 FlashKV 的零第三方依赖纯标准库 RESP2 长连接客户端
 type Client struct {
 	addr string
 	conn net.Conn
 	r    *bufio.Reader
 }
 
-// Dial 建立到自研 kvstore 的 TCP 长连接
+// Dial 建立到自研 FlashKV 的 TCP 长连接
 func Dial(addr string) (*Client, error) {
 	conn, err := net.DialTimeout("tcp", addr, defaultOpTimeout)
 	if err != nil {
@@ -34,7 +40,7 @@ func Dial(addr string) (*Client, error) {
 	return &Client{
 		addr: addr,
 		conn: conn,
-		r:    bufio.NewReaderSize(conn, 16*1024),
+		r:    bufio.NewReaderSize(conn, 32*1024),
 	}, nil
 }
 
@@ -58,10 +64,9 @@ func (c *Client) applyDeadline(ctx context.Context) {
 	_ = c.conn.SetDeadline(time.Now().Add(defaultOpTimeout))
 }
 
-// do 发送一条二进制安全的 RESP2 Array 命令并解析返回值
-func (c *Client) do(ctx context.Context, args ...string) (string, error) {
+func (c *Client) writeCmd(ctx context.Context, args ...string) error {
 	if c == nil || c.conn == nil {
-		return "", errors.New("kvstore: connection closed")
+		return errors.New("flashkv: connection closed")
 	}
 	c.applyDeadline(ctx)
 
@@ -76,34 +81,39 @@ func (c *Client) do(ctx context.Context, args ...string) (string, error) {
 		buf.WriteString(arg)
 		buf.WriteString("\r\n")
 	}
-	if _, err := c.conn.Write(buf.Bytes()); err != nil {
-		return "", err
-	}
-	return c.readReply()
+	_, err := c.conn.Write(buf.Bytes())
+	return err
 }
 
-func (c *Client) readReply() (string, error) {
+func (c *Client) do(ctx context.Context, args ...string) (string, error) {
+	if err := c.writeCmd(ctx, args...); err != nil {
+		return "", err
+	}
+	return c.readScalarReply()
+}
+
+func (c *Client) readScalarReply() (string, error) {
 	line, err := c.r.ReadString('\n')
 	if err != nil {
 		return "", err
 	}
 	if len(line) < 3 || !strings.HasSuffix(line, "\r\n") {
-		return "", fmt.Errorf("kvstore: invalid RESP line: %q", line)
+		return "", fmt.Errorf("flashkv: invalid RESP line: %q", line)
 	}
 	prefix := line[0]
 	payload := line[1 : len(line)-2]
 
 	switch prefix {
-	case '+': // Simple String: +OK / +PONG
+	case '+':
 		return payload, nil
-	case '-': // Error: -ERR ...
-		return "", errors.New("kvstore: " + payload)
-	case ':': // Integer: :1 / :-1
+	case '-':
+		return "", errors.New("flashkv: " + payload)
+	case ':':
 		return payload, nil
-	case '$': // Bulk String: $<len>\r\n<data>\r\n 或 $-1\r\n
+	case '$':
 		n, err := strconv.Atoi(payload)
 		if err != nil {
-			return "", fmt.Errorf("kvstore: invalid bulk length %q: %w", payload, err)
+			return "", fmt.Errorf("flashkv: invalid bulk length %q: %w", payload, err)
 		}
 		if n < 0 {
 			return "", ErrNil
@@ -114,8 +124,45 @@ func (c *Client) readReply() (string, error) {
 		}
 		return string(data[:n]), nil
 	default:
-		return "", fmt.Errorf("kvstore: unsupported RESP prefix %q", prefix)
+		return "", fmt.Errorf("flashkv: unsupported RESP prefix %q", prefix)
 	}
+}
+
+func (c *Client) doArray(ctx context.Context, args ...string) ([]string, error) {
+	if err := c.writeCmd(ctx, args...); err != nil {
+		return nil, err
+	}
+	line, err := c.r.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	if len(line) < 3 || !strings.HasSuffix(line, "\r\n") {
+		return nil, fmt.Errorf("flashkv: invalid RESP array line: %q", line)
+	}
+	prefix := line[0]
+	payload := line[1 : len(line)-2]
+	if prefix == '-' {
+		return nil, errors.New("flashkv: " + payload)
+	}
+	if prefix != '*' {
+		return nil, fmt.Errorf("flashkv: expected array reply, got %q", prefix)
+	}
+	count, err := strconv.Atoi(payload)
+	if err != nil {
+		return nil, fmt.Errorf("flashkv: invalid array count %q: %w", payload, err)
+	}
+	if count <= 0 {
+		return nil, nil
+	}
+	items := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		val, err := c.readScalarReply()
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, val)
+	}
+	return items, nil
 }
 
 func (c *Client) Ping(ctx context.Context) error {
@@ -138,4 +185,77 @@ func (c *Client) SetEx(ctx context.Context, key, value string, ttlSeconds int) e
 	}
 	_, err := c.do(ctx, "SETEX", key, strconv.Itoa(ttlSeconds), value)
 	return err
+}
+
+func (c *Client) IncrBy(ctx context.Context, key string, delta int64) (int64, error) {
+	res, err := c.do(ctx, "INCRBY", key, strconv.FormatInt(delta, 10))
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(res, 10, 64)
+}
+
+func encodeVectorCSV(vec []float32) string {
+	var b strings.Builder
+	b.Grow(len(vec) * 9)
+	for i, v := range vec {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatFloat(float64(v), 'f', 5, 32))
+	}
+	return b.String()
+}
+
+// VSet 将语义向量写入 FlashKV 原生向量索引（自动持久化到 journal.aof）
+func (c *Client) VSet(ctx context.Context, key string, vec []float32) error {
+	if len(vec) == 0 {
+		return errors.New("flashkv: empty vector")
+	}
+	_, err := c.do(ctx, "VSET", key, encodeVectorCSV(vec))
+	return err
+}
+
+// VSearch 调用 FlashKV 原生 C 余弦相似度检索引擎返回 Top-K 近似语义命中
+func (c *Client) VSearch(ctx context.Context, topK int, minScore float32, vec []float32) ([]VectorMatch, error) {
+	if len(vec) == 0 {
+		return nil, nil
+	}
+	items, err := c.doArray(ctx,
+		"VSEARCH",
+		strconv.Itoa(topK),
+		strconv.FormatFloat(float64(minScore), 'f', 4, 32),
+		encodeVectorCSV(vec),
+	)
+	if err != nil {
+		return nil, err
+	}
+	matches := make([]VectorMatch, 0, len(items)/2)
+	for i := 0; i+1 < len(items); i += 2 {
+		sc, err := strconv.ParseFloat(items[i+1], 32)
+		if err != nil {
+			continue
+		}
+		matches = append(matches, VectorMatch{
+			Key:   items[i],
+			Score: float32(sc),
+		})
+	}
+	return matches, nil
+}
+
+func (c *Client) VDel(ctx context.Context, key string) (int64, error) {
+	res, err := c.do(ctx, "VDEL", key)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(res, 10, 64)
+}
+
+func (c *Client) VSize(ctx context.Context) (int64, error) {
+	res, err := c.do(ctx, "VSIZE")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(res, 10, 64)
 }

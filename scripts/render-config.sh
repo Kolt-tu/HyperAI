@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 动态渲染带密码的微服务配置文件（模板 + 环境变量 -> 真实 YAML）
+# FlashChat 动态配置渲染脚本（模板 + 环境变量 -> 真实 YAML，零外部数据库依赖）
 # 用法：
 #   bash scripts/render-config.sh <dev|prod> [env_file]
-# 说明：
-#   1. 优先使用当前 Shell / GitLab CI/CD 注入的环境变量，缺失时再从 env_file 补齐默认值。
-#   2. 严格校验必填密钥不为空且不含 REPLACE_WITH_ 占位符。
-#   3. 产物写入 ai-chat-stack/configs/<env>/（权限 600，已被 .gitignore 忽略）。
-#   4. 自动计算 8 位配置内容哈希并写入 ai-chat-stack/configs/<env>/.config_hash，
-#      供 Docker Swarm 版本化挂载 configs 实现“改配置零停机滚动更新”。
 # ==============================================================================
 set -euo pipefail
 
@@ -25,7 +19,6 @@ STACK_DIR="$ROOT_DIR/ai-chat-stack"
 TPL_DIR="$STACK_DIR/templates"
 OUT_DIR="$STACK_DIR/configs/$APP_ENV"
 
-# 若未显式传 env_file，且本地存在 .env.<env> 则自动加载（已设置的环境变量优先级更高）
 if [[ -z "$ENV_FILE" && -f "$STACK_DIR/.env.$APP_ENV" ]]; then
   ENV_FILE="$STACK_DIR/.env.$APP_ENV"
 fi
@@ -40,44 +33,31 @@ if [[ -n "$ENV_FILE" ]]; then
     [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
     key="${line%%=*}"
     val="${line#*=}"
-    # 去掉首尾引号（若存在）
     val="${val%\"}"
     val="${val#\"}"
     val="${val%\'}"
     val="${val#\'}"
-    # 仅在当前进程未显式提供该变量时采用 env_file 中的值（CI Variables 优先）
     if [[ -z "${!key+x}" ]]; then
       export "$key=$val"
     fi
   done < "$ENV_FILE"
 fi
 
-# 提供非敏感字段默认值
 export APP_ENV
 export LOG_LEVEL="${LOG_LEVEL:-$([[ "$APP_ENV" == "dev" ]] && echo debug || echo info)}"
 export GIN_MODE="${GIN_MODE:-$([[ "$APP_ENV" == "dev" ]] && echo debug || echo release)}"
 export LLM_PROXY_URL="${LLM_PROXY_URL:-}"
-export LLM_MODEL="${LLM_MODEL:-deepseek-flash}"
-export MYSQL_PORT="${MYSQL_PORT:-3306}"
-export MYSQL_USER="${MYSQL_USER:-root}"
-export MYSQL_DB="${MYSQL_DB:-ai_chat}"
+export LLM_MODEL="${LLM_MODEL:-gpt-5.6-luna}"
 export KVSTORE_ENABLE_CACHE="${KVSTORE_ENABLE_CACHE:-true}"
-export ZILLIZ_URL="${ZILLIZ_URL:-}"
-export ZILLIZ_TOKEN="${ZILLIZ_TOKEN:-}"
-export ZILLIZ_COLLECTION="${ZILLIZ_COLLECTION:-chat_records}"
+export KVSTORE_ENABLE_SEMANTIC="${KVSTORE_ENABLE_SEMANTIC:-true}"
+export SEMANTIC_THRESHOLD="${SEMANTIC_THRESHOLD:-0.85}"
 
-# 校验必填变量（严防占位符上线）
 REQUIRED_VARS=(
   CHAT_SERVICE_TOKEN
   FILTER_TOKEN
   LLM_BASE_URL
   LLM_API_KEY
-  MYSQL_HOST
-  MYSQL_PWD
 )
-if [[ "$APP_ENV" == "prod" ]]; then
-  REQUIRED_VARS+=(ZILLIZ_URL ZILLIZ_TOKEN)
-fi
 
 for var in "${REQUIRED_VARS[@]}"; do
   val="${!var:-}"
@@ -102,8 +82,7 @@ src, dst = sys.argv[1], sys.argv[2]
 with open(src, "r", encoding="utf-8") as f:
     text = f.read()
 def repl(m):
-    key = m.group(1)
-    return os.environ.get(key, "")
+    return os.environ.get(m.group(1), "")
 rendered = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", repl, text)
 with open(dst, "w", encoding="utf-8") as f:
     f.write(rendered)
@@ -120,10 +99,8 @@ if [[ "$APP_ENV" == "dev" ]]; then
   render_one "$TPL_DIR/mock-openai.yaml.tpl"   "$OUT_DIR/mock-openai.yaml"
 fi
 
-# 同步一份非敏感的 kvstore.conf 方便统一目录引用
 cp -f "$STACK_DIR/configs/kvstore.conf" "$OUT_DIR/kvstore.conf"
 
-# 计算配置版本哈希（8 位），用于 Swarm configs 版本化滚动更新
 CONFIG_HASH="$(cat \
   "$OUT_DIR/ai-chat-service.yaml" \
   "$OUT_DIR/ai-chat-backend.yaml" \
@@ -135,4 +112,4 @@ CONFIG_HASH="$(cat \
   | sha256sum | awk '{print substr($1,1,8)}')"
 
 echo "$CONFIG_HASH" > "$OUT_DIR/.config_hash"
-echo ">>> [$APP_ENV] 配置渲染完成: $OUT_DIR (CONFIG_HASH=$CONFIG_HASH)"
+echo ">>> [$APP_ENV] FlashChat 配置渲染完成: $OUT_DIR (CONFIG_HASH=$CONFIG_HASH)"

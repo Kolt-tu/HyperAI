@@ -1293,6 +1293,75 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         return out_int(o, removed);
     }
 
+    /* ---------- 0.5 原子计数器命令：INCR / INCRBY（Token 消耗与节省统计） ---------- */
+    if (strcasecmp(cmd, "INCR") == 0 || strcasecmp(cmd, "INCRBY") == 0) {
+        long long delta = 1;
+        if (strcasecmp(cmd, "INCR") == 0) {
+            if (argc != 2) return wrong_args(o, cmd);
+        } else {
+            if (argc != 3) return wrong_args(o, cmd);
+            char *endp = NULL;
+            delta = strtoll(argv[2], &endp, 10);
+            if (!endp || *endp != '\0') return out_error(o, "ERR value is not an integer or out of range");
+        }
+        if (readonly_reject(o)) return;
+        kvs_expire_check_and_purge(argv[1]);
+        long long cur = 0;
+        char *oldv = kvs_hash_get(&global_hash, argv[1]);
+        if (oldv) {
+            char *endp = NULL;
+            cur = strtoll(oldv, &endp, 10);
+            if (!endp || *endp != '\0') return out_error(o, "ERR value is not an integer or out of range");
+        }
+        long long next = cur + delta;
+        char numbuf[32];
+        int nlen = snprintf(numbuf, sizeof(numbuf), "%lld", next);
+        if (kvs_hash_upsert(&global_hash, argv[1], numbuf) < 0) return out_error(o, "ERR incr failed");
+        snap_mark_full_dirty();
+        propagate_set(argv[1], argl[1], numbuf, nlen);
+        return out_int(o, next);
+    }
+
+    /* ---------- 0.6 FlashKV 原生向量命令：VSET / VSEARCH / VDEL / VSIZE ---------- */
+    if (strcasecmp(cmd, "VSET") == 0) {
+        if (argc != 3) return wrong_args(o, cmd);
+        if (readonly_reject(o)) return;
+        if (kvs_vector_upsert(argv[1], argv[2]) != 0) {
+            return out_error(o, "ERR invalid vector data");
+        }
+        propagate("VSET", argv[1], argv[2]);
+        return out_status(o, "OK");
+    }
+    if (strcasecmp(cmd, "VSEARCH") == 0) {
+        if (argc != 4) return wrong_args(o, cmd);
+        int topk = atoi(argv[1]);
+        if (topk <= 0) topk = 1;
+        if (topk > 32) topk = 32;
+        float min_score = strtof(argv[2], NULL);
+        kvs_vec_match_t matches[32];
+        int n = kvs_vector_search(argv[3], topk, min_score, matches, 32);
+        if (n < 0) return out_error(o, "ERR invalid query vector");
+        out_fmt(o, "*%d\r\n", n * 2);
+        for (int i = 0; i < n; i++) {
+            out_bulk(o, matches[i].key, (int)strlen(matches[i].key));
+            char sbuf[32];
+            int slen = snprintf(sbuf, sizeof(sbuf), "%.6f", matches[i].score);
+            out_bulk(o, sbuf, slen);
+        }
+        return;
+    }
+    if (strcasecmp(cmd, "VDEL") == 0) {
+        if (argc != 2) return wrong_args(o, cmd);
+        if (readonly_reject(o)) return;
+        int removed = kvs_vector_del(argv[1]);
+        if (removed) propagate("VDEL", argv[1], NULL);
+        return out_int(o, removed);
+    }
+    if (strcasecmp(cmd, "VSIZE") == 0) {
+        if (argc != 1) return wrong_args(o, cmd);
+        return out_int(o, (long long)kvs_vector_count());
+    }
+
     /* ---------- 1. 单键数据命令：SET/GET/DEL/MOD/EXIST(S) ---------- */
     if ((e = match_engine_cmd(cmd, "SET")) >= 0) {
         if (argc != 3) return wrong_args(o, cmd);
@@ -1370,6 +1439,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         static __thread char info[8192];
         int n = snprintf(info, sizeof(info),
             "# Server\r\n"
+            "engine_name:FlashKV\r\n"
             "role:%s\r\n"
             "port:%d\r\n"
             "network_model:%s\r\n"
@@ -1378,6 +1448,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
             "persistence:%s\r\n"
             "default_engine:hash\r\n"
             "expire_keys:%llu\r\n"
+            "vector_count:%zu\r\n"
             "persistence_flush:io_uring\r\n"
             "persistence_load:mmap\r\n"
             "snapshot_format:dataset\r\n"
@@ -1392,6 +1463,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
             kvs_mem_mode_name(kvs_mem_get_mode()),
             g_config.persistence == KVS_PERSIST_JOURNAL ? "journal" : "snapshot",
             (unsigned long long)g_expire_count,
+            kvs_vector_count(),
             g_last_snap_crc32,
             g_last_snap_records,
             g_last_load_crc32,
@@ -1857,6 +1929,7 @@ int init_kvengine(void) {
     kvs_skiptable_create(&global_skiptable);
 #endif
     kvs_expire_init();
+    kvs_vector_init();
     return 0;
 }
 
@@ -1874,6 +1947,7 @@ int dest_kvengine(void) {
     kvs_skiptable_destroy(&global_skiptable);
 #endif
     kvs_expire_destroy();
+    kvs_vector_destroy();
     return 0;
 }
 
