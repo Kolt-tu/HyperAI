@@ -19,6 +19,8 @@ chat:
   min_response_tokens: 8192
   context_ttl: 1800
   context_len: 4
+  reasoning_effort: "${LLM_REASONING_EFFORT}"
+  stream_idle_timeout: ${LLM_STREAM_IDLE_TIMEOUT}
 # 纯自研单引擎：HyperKV 统一承接精确缓存、原生语义向量检索、多轮上下文、对话账本与 Token 统计
 kvstore:
   host: "kvstore"

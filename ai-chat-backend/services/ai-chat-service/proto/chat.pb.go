@@ -2,7 +2,7 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        v3.21.12
-// source: services/ai-chat-service/proto/chat.proto
+// source: chat.proto
 
 package proto
 
@@ -34,7 +34,7 @@ type ChatCompletionRequest struct {
 
 func (x *ChatCompletionRequest) Reset() {
 	*x = ChatCompletionRequest{}
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[0]
+	mi := &file_chat_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -46,7 +46,7 @@ func (x *ChatCompletionRequest) String() string {
 func (*ChatCompletionRequest) ProtoMessage() {}
 
 func (x *ChatCompletionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[0]
+	mi := &file_chat_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -59,7 +59,7 @@ func (x *ChatCompletionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatCompletionRequest.ProtoReflect.Descriptor instead.
 func (*ChatCompletionRequest) Descriptor() ([]byte, []int) {
-	return file_services_ai_chat_service_proto_chat_proto_rawDescGZIP(), []int{0}
+	return file_chat_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *ChatCompletionRequest) GetMessage() string {
@@ -115,7 +115,7 @@ type ChatParam struct {
 
 func (x *ChatParam) Reset() {
 	*x = ChatParam{}
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[1]
+	mi := &file_chat_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -127,7 +127,7 @@ func (x *ChatParam) String() string {
 func (*ChatParam) ProtoMessage() {}
 
 func (x *ChatParam) ProtoReflect() protoreflect.Message {
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[1]
+	mi := &file_chat_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -140,7 +140,7 @@ func (x *ChatParam) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatParam.ProtoReflect.Descriptor instead.
 func (*ChatParam) Descriptor() ([]byte, []int) {
-	return file_services_ai_chat_service_proto_chat_proto_rawDescGZIP(), []int{1}
+	return file_chat_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *ChatParam) GetModel() string {
@@ -227,7 +227,7 @@ type ChatCompletionResponse struct {
 
 func (x *ChatCompletionResponse) Reset() {
 	*x = ChatCompletionResponse{}
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[2]
+	mi := &file_chat_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -239,7 +239,7 @@ func (x *ChatCompletionResponse) String() string {
 func (*ChatCompletionResponse) ProtoMessage() {}
 
 func (x *ChatCompletionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[2]
+	mi := &file_chat_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -252,7 +252,7 @@ func (x *ChatCompletionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatCompletionResponse.ProtoReflect.Descriptor instead.
 func (*ChatCompletionResponse) Descriptor() ([]byte, []int) {
-	return file_services_ai_chat_service_proto_chat_proto_rawDescGZIP(), []int{2}
+	return file_chat_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *ChatCompletionResponse) GetId() string {
@@ -308,7 +308,7 @@ type ChatCompletionChoice struct {
 
 func (x *ChatCompletionChoice) Reset() {
 	*x = ChatCompletionChoice{}
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[3]
+	mi := &file_chat_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -320,7 +320,7 @@ func (x *ChatCompletionChoice) String() string {
 func (*ChatCompletionChoice) ProtoMessage() {}
 
 func (x *ChatCompletionChoice) ProtoReflect() protoreflect.Message {
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[3]
+	mi := &file_chat_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -333,7 +333,7 @@ func (x *ChatCompletionChoice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatCompletionChoice.ProtoReflect.Descriptor instead.
 func (*ChatCompletionChoice) Descriptor() ([]byte, []int) {
-	return file_services_ai_chat_service_proto_chat_proto_rawDescGZIP(), []int{3}
+	return file_chat_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ChatCompletionChoice) GetIndex() int32 {
@@ -368,7 +368,7 @@ type ChatCompletionMessage struct {
 
 func (x *ChatCompletionMessage) Reset() {
 	*x = ChatCompletionMessage{}
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[4]
+	mi := &file_chat_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -380,7 +380,7 @@ func (x *ChatCompletionMessage) String() string {
 func (*ChatCompletionMessage) ProtoMessage() {}
 
 func (x *ChatCompletionMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[4]
+	mi := &file_chat_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -393,7 +393,7 @@ func (x *ChatCompletionMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatCompletionMessage.ProtoReflect.Descriptor instead.
 func (*ChatCompletionMessage) Descriptor() ([]byte, []int) {
-	return file_services_ai_chat_service_proto_chat_proto_rawDescGZIP(), []int{4}
+	return file_chat_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ChatCompletionMessage) GetRole() string {
@@ -428,7 +428,7 @@ type Usage struct {
 
 func (x *Usage) Reset() {
 	*x = Usage{}
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[5]
+	mi := &file_chat_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -440,7 +440,7 @@ func (x *Usage) String() string {
 func (*Usage) ProtoMessage() {}
 
 func (x *Usage) ProtoReflect() protoreflect.Message {
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[5]
+	mi := &file_chat_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -453,7 +453,7 @@ func (x *Usage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Usage.ProtoReflect.Descriptor instead.
 func (*Usage) Descriptor() ([]byte, []int) {
-	return file_services_ai_chat_service_proto_chat_proto_rawDescGZIP(), []int{5}
+	return file_chat_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Usage) GetPromptTokens() int32 {
@@ -490,7 +490,7 @@ type ChatCompletionStreamResponse struct {
 
 func (x *ChatCompletionStreamResponse) Reset() {
 	*x = ChatCompletionStreamResponse{}
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[6]
+	mi := &file_chat_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -502,7 +502,7 @@ func (x *ChatCompletionStreamResponse) String() string {
 func (*ChatCompletionStreamResponse) ProtoMessage() {}
 
 func (x *ChatCompletionStreamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[6]
+	mi := &file_chat_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -515,7 +515,7 @@ func (x *ChatCompletionStreamResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatCompletionStreamResponse.ProtoReflect.Descriptor instead.
 func (*ChatCompletionStreamResponse) Descriptor() ([]byte, []int) {
-	return file_services_ai_chat_service_proto_chat_proto_rawDescGZIP(), []int{6}
+	return file_chat_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ChatCompletionStreamResponse) GetId() string {
@@ -564,7 +564,7 @@ type ChatCompletionStreamChoice struct {
 
 func (x *ChatCompletionStreamChoice) Reset() {
 	*x = ChatCompletionStreamChoice{}
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[7]
+	mi := &file_chat_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -576,7 +576,7 @@ func (x *ChatCompletionStreamChoice) String() string {
 func (*ChatCompletionStreamChoice) ProtoMessage() {}
 
 func (x *ChatCompletionStreamChoice) ProtoReflect() protoreflect.Message {
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[7]
+	mi := &file_chat_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -589,7 +589,7 @@ func (x *ChatCompletionStreamChoice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatCompletionStreamChoice.ProtoReflect.Descriptor instead.
 func (*ChatCompletionStreamChoice) Descriptor() ([]byte, []int) {
-	return file_services_ai_chat_service_proto_chat_proto_rawDescGZIP(), []int{7}
+	return file_chat_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ChatCompletionStreamChoice) GetIndex() int32 {
@@ -614,16 +614,17 @@ func (x *ChatCompletionStreamChoice) GetFinishReason() string {
 }
 
 type ChatCompletionStreamChoiceDelta struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Content       string                 `protobuf:"bytes,1,opt,name=content,proto3" json:"content,omitempty"`
-	Role          string                 `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Content          string                 `protobuf:"bytes,1,opt,name=content,proto3" json:"content,omitempty"`
+	Role             string                 `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
+	ReasoningContent string                 `protobuf:"bytes,3,opt,name=reasoning_content,proto3" json:"reasoning_content,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ChatCompletionStreamChoiceDelta) Reset() {
 	*x = ChatCompletionStreamChoiceDelta{}
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[8]
+	mi := &file_chat_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -635,7 +636,7 @@ func (x *ChatCompletionStreamChoiceDelta) String() string {
 func (*ChatCompletionStreamChoiceDelta) ProtoMessage() {}
 
 func (x *ChatCompletionStreamChoiceDelta) ProtoReflect() protoreflect.Message {
-	mi := &file_services_ai_chat_service_proto_chat_proto_msgTypes[8]
+	mi := &file_chat_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -648,7 +649,7 @@ func (x *ChatCompletionStreamChoiceDelta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatCompletionStreamChoiceDelta.ProtoReflect.Descriptor instead.
 func (*ChatCompletionStreamChoiceDelta) Descriptor() ([]byte, []int) {
-	return file_services_ai_chat_service_proto_chat_proto_rawDescGZIP(), []int{8}
+	return file_chat_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ChatCompletionStreamChoiceDelta) GetContent() string {
@@ -665,11 +666,19 @@ func (x *ChatCompletionStreamChoiceDelta) GetRole() string {
 	return ""
 }
 
-var File_services_ai_chat_service_proto_chat_proto protoreflect.FileDescriptor
+func (x *ChatCompletionStreamChoiceDelta) GetReasoningContent() string {
+	if x != nil {
+		return x.ReasoningContent
+	}
+	return ""
+}
 
-const file_services_ai_chat_service_proto_chat_proto_rawDesc = "" +
+var File_chat_proto protoreflect.FileDescriptor
+
+const file_chat_proto_rawDesc = "" +
 	"\n" +
-	")services/ai-chat-service/proto/chat.proto\x12\x1aai_chat_service.zvoice.com\"\xc1\x01\n" +
+	"\n" +
+	"chat.proto\x12\x1aai_chat_service.zvoice.com\"\xc1\x01\n" +
 	"\x15ChatCompletionRequest\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x11\n" +
@@ -720,28 +729,29 @@ const file_services_ai_chat_service_proto_chat_proto_rawDesc = "" +
 	"\x1aChatCompletionStreamChoice\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\x05R\x05index\x12Q\n" +
 	"\x05delta\x18\x02 \x01(\v2;.ai_chat_service.zvoice.com.ChatCompletionStreamChoiceDeltaR\x05delta\x12#\n" +
-	"\ffinishReason\x18\x03 \x01(\tR\rfinish_reason\"O\n" +
+	"\ffinishReason\x18\x03 \x01(\tR\rfinish_reason\"}\n" +
 	"\x1fChatCompletionStreamChoiceDelta\x12\x18\n" +
 	"\acontent\x18\x01 \x01(\tR\acontent\x12\x12\n" +
-	"\x04role\x18\x02 \x01(\tR\x04role2\x87\x02\n" +
+	"\x04role\x18\x02 \x01(\tR\x04role\x12,\n" +
+	"\x11reasoning_content\x18\x03 \x01(\tR\x11reasoning_content2\x87\x02\n" +
 	"\x04Chat\x12w\n" +
 	"\x0eChatCompletion\x121.ai_chat_service.zvoice.com.ChatCompletionRequest\x1a2.ai_chat_service.zvoice.com.ChatCompletionResponse\x12\x85\x01\n" +
 	"\x14ChatCompletionStream\x121.ai_chat_service.zvoice.com.ChatCompletionRequest\x1a8.ai_chat_service.zvoice.com.ChatCompletionStreamResponse0\x01B0Z.ai-chat-backend/services/ai-chat-service/protob\x06proto3"
 
 var (
-	file_services_ai_chat_service_proto_chat_proto_rawDescOnce sync.Once
-	file_services_ai_chat_service_proto_chat_proto_rawDescData []byte
+	file_chat_proto_rawDescOnce sync.Once
+	file_chat_proto_rawDescData []byte
 )
 
-func file_services_ai_chat_service_proto_chat_proto_rawDescGZIP() []byte {
-	file_services_ai_chat_service_proto_chat_proto_rawDescOnce.Do(func() {
-		file_services_ai_chat_service_proto_chat_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_services_ai_chat_service_proto_chat_proto_rawDesc), len(file_services_ai_chat_service_proto_chat_proto_rawDesc)))
+func file_chat_proto_rawDescGZIP() []byte {
+	file_chat_proto_rawDescOnce.Do(func() {
+		file_chat_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_chat_proto_rawDesc), len(file_chat_proto_rawDesc)))
 	})
-	return file_services_ai_chat_service_proto_chat_proto_rawDescData
+	return file_chat_proto_rawDescData
 }
 
-var file_services_ai_chat_service_proto_chat_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
-var file_services_ai_chat_service_proto_chat_proto_goTypes = []any{
+var file_chat_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_chat_proto_goTypes = []any{
 	(*ChatCompletionRequest)(nil),           // 0: ai_chat_service.zvoice.com.ChatCompletionRequest
 	(*ChatParam)(nil),                       // 1: ai_chat_service.zvoice.com.ChatParam
 	(*ChatCompletionResponse)(nil),          // 2: ai_chat_service.zvoice.com.ChatCompletionResponse
@@ -752,7 +762,7 @@ var file_services_ai_chat_service_proto_chat_proto_goTypes = []any{
 	(*ChatCompletionStreamChoice)(nil),      // 7: ai_chat_service.zvoice.com.ChatCompletionStreamChoice
 	(*ChatCompletionStreamChoiceDelta)(nil), // 8: ai_chat_service.zvoice.com.ChatCompletionStreamChoiceDelta
 }
-var file_services_ai_chat_service_proto_chat_proto_depIdxs = []int32{
+var file_chat_proto_depIdxs = []int32{
 	1, // 0: ai_chat_service.zvoice.com.ChatCompletionRequest.chatParam:type_name -> ai_chat_service.zvoice.com.ChatParam
 	3, // 1: ai_chat_service.zvoice.com.ChatCompletionResponse.choices:type_name -> ai_chat_service.zvoice.com.ChatCompletionChoice
 	5, // 2: ai_chat_service.zvoice.com.ChatCompletionResponse.usage:type_name -> ai_chat_service.zvoice.com.Usage
@@ -770,26 +780,26 @@ var file_services_ai_chat_service_proto_chat_proto_depIdxs = []int32{
 	0, // [0:6] is the sub-list for field type_name
 }
 
-func init() { file_services_ai_chat_service_proto_chat_proto_init() }
-func file_services_ai_chat_service_proto_chat_proto_init() {
-	if File_services_ai_chat_service_proto_chat_proto != nil {
+func init() { file_chat_proto_init() }
+func file_chat_proto_init() {
+	if File_chat_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_services_ai_chat_service_proto_chat_proto_rawDesc), len(file_services_ai_chat_service_proto_chat_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_chat_proto_rawDesc), len(file_chat_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
-		GoTypes:           file_services_ai_chat_service_proto_chat_proto_goTypes,
-		DependencyIndexes: file_services_ai_chat_service_proto_chat_proto_depIdxs,
-		MessageInfos:      file_services_ai_chat_service_proto_chat_proto_msgTypes,
+		GoTypes:           file_chat_proto_goTypes,
+		DependencyIndexes: file_chat_proto_depIdxs,
+		MessageInfos:      file_chat_proto_msgTypes,
 	}.Build()
-	File_services_ai_chat_service_proto_chat_proto = out.File
-	file_services_ai_chat_service_proto_chat_proto_goTypes = nil
-	file_services_ai_chat_service_proto_chat_proto_depIdxs = nil
+	File_chat_proto = out.File
+	file_chat_proto_goTypes = nil
+	file_chat_proto_depIdxs = nil
 }

@@ -7,8 +7,12 @@ RUN sed -i 's|archive.ubuntu.com|mirrors.aliyun.com|g; s|security.ubuntu.com|mir
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-COPY . /src
-RUN make clean && make kvstore
+# 先独立编译 NtyCo 协程静态库，后续仅改 kvstore.c 等业务代码时命中缓存秒级编译
+COPY Makefile /src/Makefile
+COPY submodule /src/submodule
+RUN make -j"$(nproc)" submodule/libntyco.a
+COPY *.c *.h kvstore.conf /src/
+RUN make -j"$(nproc)" kvstore
 
 # Stage 1: 极简运行镜像（仅保留 jemalloc / uring 运行库 + nc 探活）
 FROM ubuntu:24.04

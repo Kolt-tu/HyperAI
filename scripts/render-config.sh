@@ -48,6 +48,8 @@ export LOG_LEVEL="${LOG_LEVEL:-$([[ "$APP_ENV" == "dev" ]] && echo debug || echo
 export GIN_MODE="${GIN_MODE:-$([[ "$APP_ENV" == "dev" ]] && echo debug || echo release)}"
 export LLM_PROXY_URL="${LLM_PROXY_URL:-}"
 export LLM_MODEL="${LLM_MODEL:-deepseek-flash}"
+export LLM_REASONING_EFFORT="${LLM_REASONING_EFFORT:-}"
+export LLM_STREAM_IDLE_TIMEOUT="${LLM_STREAM_IDLE_TIMEOUT:-90}"
 export KVSTORE_ENABLE_CACHE="${KVSTORE_ENABLE_CACHE:-true}"
 export KVSTORE_ENABLE_SEMANTIC="${KVSTORE_ENABLE_SEMANTIC:-true}"
 export SEMANTIC_THRESHOLD="${SEMANTIC_THRESHOLD:-0.85}"
@@ -111,5 +113,20 @@ CONFIG_HASH="$(cat \
   "$ROOT_DIR/keywords-filter/configs/keywords-dict.txt" \
   | sha256sum | awk '{print substr($1,1,8)}')"
 
+KVSTORE_CONF_HASH="$(sha256sum "$OUT_DIR/kvstore.conf" | awk '{print substr($1,1,8)}')"
+SENSITIVE_CONF_HASH="$(cat "$OUT_DIR/sensitive.yaml" "$ROOT_DIR/keywords-filter/configs/sensitive-dict.txt" | sha256sum | awk '{print substr($1,1,8)}')"
+KEYWORDS_CONF_HASH="$(cat "$OUT_DIR/keywords.yaml" "$ROOT_DIR/keywords-filter/configs/keywords-dict.txt" | sha256sum | awk '{print substr($1,1,8)}')"
+SERVICE_CONF_HASH="$(sha256sum "$OUT_DIR/ai-chat-service.yaml" | awk '{print substr($1,1,8)}')"
+BACKEND_CONF_HASH="$(sha256sum "$OUT_DIR/ai-chat-backend.yaml" | awk '{print substr($1,1,8)}')"
+
 echo "$CONFIG_HASH" > "$OUT_DIR/.config_hash"
+cat > "$OUT_DIR/.config_hashes.env" <<EOF
+CONFIG_HASH=${CONFIG_HASH}
+KVSTORE_CONF_HASH=${KVSTORE_CONF_HASH}
+SENSITIVE_CONF_HASH=${SENSITIVE_CONF_HASH}
+KEYWORDS_CONF_HASH=${KEYWORDS_CONF_HASH}
+SERVICE_CONF_HASH=${SERVICE_CONF_HASH}
+BACKEND_CONF_HASH=${BACKEND_CONF_HASH}
+EOF
+chmod 600 "$OUT_DIR/.config_hashes.env"
 echo ">>> [$APP_ENV] HyperAI 配置渲染完成: $OUT_DIR (CONFIG_HASH=$CONFIG_HASH)"

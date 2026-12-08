@@ -83,12 +83,23 @@ func (p *kvstorePool) dialOrNil() *Client {
 	return c
 }
 
+const kvIdleCheckInterval = 20 * time.Second
+
 func (p *kvstorePool) Get() *Client {
 	raw := p.pool.Get()
 	client, _ := raw.(*Client)
-	if client == nil || client.Ping(context.Background()) != nil {
-		_ = client.Close()
-		client = p.dialOrNil()
+	if client == nil || client.broken || client.conn == nil {
+		if client != nil {
+			_ = client.Close()
+		}
+		return p.dialOrNil()
+	}
+	// 仅在连接空闲超过 20s 时探活，避免每次 Get/Put 都多花 2 次 PING 网络往返
+	if time.Since(client.lastUsed) > kvIdleCheckInterval {
+		if client.Ping(context.Background()) != nil {
+			_ = client.Close()
+			return p.dialOrNil()
+		}
 	}
 	return client
 }
@@ -97,7 +108,7 @@ func (p *kvstorePool) Put(client *Client) {
 	if client == nil {
 		return
 	}
-	if client.Ping(context.Background()) != nil {
+	if client.broken || client.conn == nil {
 		_ = client.Close()
 		return
 	}
@@ -194,6 +205,23 @@ func GetExactQA(ctx context.Context, question string) (*CachedQA, bool, error) {
 		return nil, false, nil
 	}
 	return decodeCachedQA(val), true, nil
+}
+
+// GetVectorCount 返回当前 HyperKV 中已索引的语义向量条数（用于冷启动快速短路，避免空库做同步推理）
+func GetVectorCount(ctx context.Context) int64 {
+	if pool == nil {
+		return -1
+	}
+	c := pool.Get()
+	if c == nil {
+		return -1
+	}
+	defer pool.Put(c)
+	n, err := c.VSize(ctx)
+	if err != nil {
+		return -1
+	}
+	return n
 }
 
 // SearchSemanticQA 调用 HyperKV 原生 VSEARCH 余弦相似度检索近似语义缓存

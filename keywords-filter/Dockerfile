@@ -1,4 +1,5 @@
-# Stage 0: 编译阶段
+# syntax=docker/dockerfile:1
+# Stage 0: 编译阶段（BuildKit 缓存挂载，增量构建秒级完成）
 FROM golang:1.26-alpine AS builder
 ENV GOPROXY=https://goproxy.cn,direct \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64
@@ -8,9 +9,11 @@ RUN go install github.com/grpc-ecosystem/grpc-health-probe@v0.4.63
 
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
-RUN go build -o /out/filter-server ./filter-server
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build -trimpath -ldflags="-s -w" -o /out/filter-server ./filter-server
 
 # Stage 1: 极简 Alpine 运行阶段
 FROM alpine:3.20

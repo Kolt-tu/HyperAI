@@ -26,9 +26,11 @@ type VectorMatch struct {
 
 // Client 是面向自研 C 语言 HyperKV 的零第三方依赖纯标准库 RESP2 长连接客户端
 type Client struct {
-	addr string
-	conn net.Conn
-	r    *bufio.Reader
+	addr     string
+	conn     net.Conn
+	r        *bufio.Reader
+	lastUsed time.Time
+	broken   bool
 }
 
 // Dial 建立到自研 HyperKV 的 TCP 长连接
@@ -38,9 +40,10 @@ func Dial(addr string) (*Client, error) {
 		return nil, err
 	}
 	return &Client{
-		addr: addr,
-		conn: conn,
-		r:    bufio.NewReaderSize(conn, 32*1024),
+		addr:     addr,
+		conn:     conn,
+		r:        bufio.NewReaderSize(conn, 32*1024),
+		lastUsed: time.Now(),
 	}, nil
 }
 
@@ -87,9 +90,18 @@ func (c *Client) writeCmd(ctx context.Context, args ...string) error {
 
 func (c *Client) do(ctx context.Context, args ...string) (string, error) {
 	if err := c.writeCmd(ctx, args...); err != nil {
+		c.broken = true
 		return "", err
 	}
-	return c.readScalarReply()
+	val, err := c.readScalarReply()
+	if err != nil {
+		if err != ErrNil && !strings.HasPrefix(err.Error(), "hyperkv: ERR") {
+			c.broken = true
+		}
+		return "", err
+	}
+	c.lastUsed = time.Now()
+	return val, nil
 }
 
 func (c *Client) readScalarReply() (string, error) {
@@ -130,38 +142,47 @@ func (c *Client) readScalarReply() (string, error) {
 
 func (c *Client) doArray(ctx context.Context, args ...string) ([]string, error) {
 	if err := c.writeCmd(ctx, args...); err != nil {
+		c.broken = true
 		return nil, err
 	}
 	line, err := c.r.ReadString('\n')
 	if err != nil {
+		c.broken = true
 		return nil, err
 	}
 	if len(line) < 3 || !strings.HasSuffix(line, "\r\n") {
+		c.broken = true
 		return nil, fmt.Errorf("hyperkv: invalid RESP array line: %q", line)
 	}
 	prefix := line[0]
 	payload := line[1 : len(line)-2]
 	if prefix == '-' {
+		c.lastUsed = time.Now()
 		return nil, errors.New("hyperkv: " + payload)
 	}
 	if prefix != '*' {
+		c.broken = true
 		return nil, fmt.Errorf("hyperkv: expected array reply, got %q", prefix)
 	}
 	count, err := strconv.Atoi(payload)
 	if err != nil {
+		c.broken = true
 		return nil, fmt.Errorf("hyperkv: invalid array count %q: %w", payload, err)
 	}
 	if count <= 0 {
+		c.lastUsed = time.Now()
 		return nil, nil
 	}
 	items := make([]string, 0, count)
 	for i := 0; i < count; i++ {
 		val, err := c.readScalarReply()
 		if err != nil {
+			c.broken = true
 			return nil, err
 		}
 		items = append(items, val)
 	}
+	c.lastUsed = time.Now()
 	return items, nil
 }
 

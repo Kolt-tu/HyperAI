@@ -67,6 +67,7 @@ message ChatCompletionStreamChoice {
 message ChatCompletionStreamChoiceDelta {
   string content = 1 [json_name = "content"];
   string role = 2 [json_name = "role"];
+  string reasoning_content = 3 [json_name = "reasoning_content"];
 }
 
 service Chat {

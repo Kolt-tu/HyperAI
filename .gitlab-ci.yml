@@ -1,10 +1,9 @@
 # ==============================================================================
-# HyperAI · Powered by HyperKV —— GitLab CI/CD 自动化流水线
+# HyperAI · Powered by HyperKV —— GitLab CI/CD 极速自动化流水线
 # ==============================================================================
 
 stages:
-  - lint
-  - test
+  - verify
   - deploy
 
 variables:
@@ -23,61 +22,28 @@ variables:
     GOPATH: "${CI_PROJECT_DIR}/.go-pkg-cache"
     GOCACHE: "${CI_PROJECT_DIR}/.go-build-cache"
 
-lint_go:
-  stage: lint
+# 合并 Go vet + test 为单容器作业，避免 2 核 Runner 上重复启停容器与二次压缩/解压缓存
+verify_go:
+  stage: verify
   image: golang:1.26-alpine
   extends: .go_cache
   script:
     - |
       for svc in keywords-filter ai-chat-service ai-chat-backend mock-openai-api; do
-        echo ">>> go vet: $svc"
-        (cd "$svc" && go vet ./...)
+        echo ">>> go vet & test: $svc"
+        (cd "$svc" && go vet ./... && go test ./...)
       done
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
     - if: '$CI_COMMIT_TAG'
 
-lint_python_tokenizer:
-  stage: lint
+# 合并 Python 语法检查 + 配置模板渲染校验为单容器作业
+verify_python_and_templates:
+  stage: verify
   image: python:3.11-slim
   script:
     - python3 -m py_compile tokenizer/tokenizer.py
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH'
-    - if: '$CI_COMMIT_TAG'
-
-build_c_kvstore:
-  stage: lint
-  image: gcc:12
-  script:
-    - make -C kvstore clean kvstore
-    - test -x kvstore/kvstore
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH'
-    - if: '$CI_COMMIT_TAG'
-
-test_go:
-  stage: test
-  image: golang:1.26-alpine
-  extends: .go_cache
-  script:
-    - |
-      for svc in keywords-filter ai-chat-service ai-chat-backend mock-openai-api; do
-        echo ">>> go test: $svc"
-        (cd "$svc" && go test -v ./...)
-      done
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH'
-    - if: '$CI_COMMIT_TAG'
-
-test_config_templates:
-  stage: test
-  image: python:3.11-slim
-  script:
     - bash scripts/render-config.sh dev ai-chat-stack/.env.dev.example
     - |
       CHAT_SERVICE_TOKEN="ci-test-svc-token" \
@@ -86,7 +52,19 @@ test_config_templates:
       LLM_API_KEY="sk-ci-test-key" \
       bash scripts/render-config.sh prod
     - test -s ai-chat-stack/configs/prod/.config_hash
+    - test -s ai-chat-stack/configs/prod/.config_hashes.env
     - rm -rf ai-chat-stack/configs/dev ai-chat-stack/configs/prod
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+verify_c_kvstore:
+  stage: verify
+  image: gcc:12
+  script:
+    - make -C kvstore -j"$(nproc)" clean kvstore
+    - test -x kvstore/kvstore
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
@@ -151,6 +129,8 @@ deploy_prod:
         printf 'LLM_API_KEY=%s\n' "${LLM_API_KEY}"
         printf 'LLM_PROXY_URL=%s\n' "${LLM_PROXY_URL:-}"
         printf 'LLM_MODEL=%s\n' "${LLM_MODEL:-deepseek-flash}"
+        printf 'LLM_REASONING_EFFORT=%s\n' "${LLM_REASONING_EFFORT:-}"
+        printf 'LLM_STREAM_IDLE_TIMEOUT=%s\n' "${LLM_STREAM_IDLE_TIMEOUT:-90}"
         printf 'KVSTORE_ENABLE_CACHE=%s\n' "${KVSTORE_ENABLE_CACHE:-true}"
         printf 'KVSTORE_ENABLE_SEMANTIC=%s\n' "${KVSTORE_ENABLE_SEMANTIC:-true}"
         printf 'SEMANTIC_THRESHOLD=%s\n' "${SEMANTIC_THRESHOLD:-0.85}"
@@ -162,6 +142,7 @@ deploy_prod:
 
 rollback_prod:
   stage: deploy
+  needs: []
   extends: .ssh_setup
   environment:
     name: prod

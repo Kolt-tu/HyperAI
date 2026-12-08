@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,14 +71,18 @@ func formatCacheBadge(isSemantic bool, sim float32, latency time.Duration, saved
 	return fmt.Sprintf("\n\n---\n> %s ｜ 耗时 **%dms** ｜ 本次节省 **%d tokens**", header, ms, savedNow)
 }
 
-func formatLLMBadge(model string, ttft, total time.Duration, consumedNow int, snap *kvstore.StatsSnapshot) string {
+func formatLLMBadge(model string, thinkDur, ttft, total time.Duration, consumedNow int, snap *kvstore.StatsSnapshot) string {
 	header := fmt.Sprintf("☁️ **来源：公有大模型生成（%s）**", model)
-	if snap != nil {
-		return fmt.Sprintf("\n\n---\n> %s ｜ 首字 **%.2fs** · 总耗时 **%.2fs** ｜ 本次消耗 **%d tokens**\n> 📊 累计消耗 **%d** tokens ｜ 累计节省 **%d** tokens（节省率 **%.1f%%**）",
-			header, ttft.Seconds(), total.Seconds(), consumedNow, snap.TokensConsumed, snap.TokensSaved, snap.TokenSaveRate)
+	timing := fmt.Sprintf("首字 **%.2fs** · 总耗时 **%.2fs**", ttft.Seconds(), total.Seconds())
+	if thinkDur >= 500*time.Millisecond {
+		timing = fmt.Sprintf("思考 **%.1fs** · 首字 **%.2fs** · 总耗时 **%.2fs**", thinkDur.Seconds(), ttft.Seconds(), total.Seconds())
 	}
-	return fmt.Sprintf("\n\n---\n> %s ｜ 首字 **%.2fs** · 总耗时 **%.2fs** ｜ 本次消耗 **%d tokens**",
-		header, ttft.Seconds(), total.Seconds(), consumedNow)
+	if snap != nil {
+		return fmt.Sprintf("\n\n---\n> %s ｜ %s ｜ 本次消耗 **%d tokens**\n> 📊 累计消耗 **%d** tokens ｜ 累计节省 **%d** tokens（节省率 **%.1f%%**）",
+			header, timing, consumedNow, snap.TokensConsumed, snap.TokensSaved, snap.TokenSaveRate)
+	}
+	return fmt.Sprintf("\n\n---\n> %s ｜ %s ｜ 本次消耗 **%d tokens**",
+		header, timing, consumedNow)
 }
 
 func (s *chatService) saveTurnContextAsync(in *proto.ChatCompletionRequest, resultID string, currMsg openai.ChatCompletionMessage, currTokens int, replyContent, model string, ttl int) {
@@ -195,7 +200,8 @@ func (s *chatService) lookupCache(ctx context.Context, question string) (qa *kvs
 	}
 
 	// L2: 近似语义向量检索（本地 ONNX bge-small-zh-v1.5 + HyperKV 原生 VSEARCH）
-	if s.config.KVStore.EnableSemantic {
+	// 若 HyperKV 中尚无任何向量（例如刚 FLUSHALL 冷启动），短路跳过同步向量推理，交由回答后的异步落盘补齐
+	if s.config.KVStore.EnableSemantic && kvstore.GetVectorCount(ctx) != 0 {
 		qvec, err := tokenizer.GetEmbedding(question)
 		if err != nil {
 			log.Error("生成查询向量失败: ", err)
@@ -283,7 +289,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	s.busMetrics.TokensConsumedTotalCounter.Add(float64(consumed))
 	snap, _ := kvstore.GetStats(ctx)
 	totalDur := time.Since(startTime)
-	badge := formatLLMBadge(app.openaiConf.Model, totalDur, totalDur, consumed, snap)
+	badge := formatLLMBadge(app.openaiConf.Model, 0, totalDur, totalDur, consumed, snap)
 
 	res := &proto.ChatCompletionResponse{}
 	rawBytes, err := json.Marshal(resp)
@@ -310,7 +316,9 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 
 func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stream proto.Chat_ChatCompletionStreamServer) error {
 	startTime := time.Now()
-	ctx := context.Background()
+	// 跟随下游 gRPC 流上下文：浏览器点停止/断开时级联中止上游大模型请求，避免僵尸连接
+	reqCtx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
 	ctxCache := chat_context.NewKVStoreCache()
 	defer ctxCache.Close()
 
@@ -334,9 +342,9 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 
 	var queryVec []float32
 	if !in.EnableContext {
-		if cached, isSem, sim, qvec, hit := s.lookupCache(ctx, in.Message); hit {
+		if cached, isSem, sim, qvec, hit := s.lookupCache(reqCtx, in.Message); hit {
 			saved := estimateSavedTokens(cached, in.Message, app.openaiConf.Model)
-			kvstore.RecordCacheHit(ctx, isSem, saved)
+			kvstore.RecordCacheHit(reqCtx, isSem, saved)
 			if isSem {
 				s.busMetrics.SemanticCacheHitsTotalCounter.Inc()
 			} else {
@@ -344,7 +352,7 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 			}
 			s.busMetrics.TokensSavedTotalCounter.Add(float64(saved))
 
-			snap, _ := kvstore.GetStats(ctx)
+			snap, _ := kvstore.GetStats(reqCtx)
 			badge := formatCacheBadge(isSem, sim, time.Since(startTime), saved, snap)
 			resultID := uuid.New().String()
 			for _, chunk := range app.buildChatCompletionStreamResponseList(resultID, cached.Answer+badge) {
@@ -371,40 +379,88 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 		return err
 	}
 
-	chatStream, err := app.getOpenaiClient().CreateChatCompletionStream(ctx, req)
+	// 空闲看门狗：上游超过 idleTimeout 没有任何增量（既无思考也无正文）时快速失败，防止页面无限死等
+	idleSec := app.openaiConf.StreamIdleTimeout
+	if idleSec <= 0 {
+		idleSec = 90
+	}
+	idleTimeout := time.Duration(idleSec) * time.Second
+	var idleTimedOut atomic.Bool
+	idleTimer := time.AfterFunc(idleTimeout, func() {
+		idleTimedOut.Store(true)
+		cancel()
+	})
+	defer idleTimer.Stop()
+
+	chatStream, err := app.getOpenaiClient().CreateChatCompletionStream(reqCtx, req)
 	if err != nil {
 		s.busMetrics.ErrQuestionsTotalCounter.Inc()
 		log.Error("创建公有大模型流失败: ", err)
+		if idleTimedOut.Load() {
+			return fmt.Errorf("上游大模型建连超时（>%ds 无响应），建议重试或切换更快模型", idleSec)
+		}
 		return err
 	}
 	defer chatStream.Close()
 
-	var resultID string
-	var contentBuilder strings.Builder
-	var ttft time.Duration
+	var (
+		resultID        string
+		contentBuilder  strings.Builder
+		ttft            time.Duration
+		thinkStart      time.Time
+		thinkDur        time.Duration
+		usageTotal      int
+		usageCompletion int
+	)
 	for {
 		resp, err := chatStream.Recv()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
+			if idleTimedOut.Load() {
+				s.busMetrics.ErrQuestionsTotalCounter.Inc()
+				log.Error("上游大模型流式空闲超时")
+				return fmt.Errorf("上游大模型响应超时（>%ds 无输出），建议重试或切换更快模型", idleSec)
+			}
+			if errors.Is(reqCtx.Err(), context.Canceled) {
+				return nil
+			}
 			s.busMetrics.ErrQuestionsTotalCounter.Inc()
 			log.Error("接收大模型流出错: ", err)
 			return err
 		}
+		idleTimer.Reset(idleTimeout)
+
 		if resp.ID != "" {
 			resultID = resp.ID
+		}
+		if resp.Usage != nil && resp.Usage.TotalTokens > 0 {
+			usageTotal = resp.Usage.TotalTokens
+			usageCompletion = resp.Usage.CompletionTokens
 		}
 		if len(resp.Choices) == 0 {
 			continue
 		}
-		deltaText := resp.Choices[0].Delta.Content
+		delta := resp.Choices[0].Delta
+		// 透传推理模型思考链，前端展示「深度思考中…」实时进度，避免黑屏干等
+		if delta.ReasoningContent != "" {
+			if thinkStart.IsZero() {
+				thinkStart = time.Now()
+			}
+			if err = stream.Send(app.buildReasoningChunk(resultID, delta.ReasoningContent)); err != nil {
+				return err
+			}
+		}
+		deltaText := delta.Content
 		if deltaText == "" {
-			// 跳过上游空增量/思考链占位块，减少无用网络刷新
 			continue
 		}
 		if ttft == 0 {
 			ttft = time.Since(startTime)
+			if !thinkStart.IsZero() {
+				thinkDur = time.Since(thinkStart)
+			}
 		}
 		contentBuilder.WriteString(deltaText)
 
@@ -412,6 +468,7 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 			return err
 		}
 	}
+	idleTimer.Stop()
 
 	if resultID == "" {
 		resultID = uuid.New().String()
@@ -423,20 +480,37 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	}
 
 	if strings.TrimSpace(completionContent) == "" {
-		_ = stream.Send(app.buildStreamChunk(resultID, "上游大模型本次未返回有效正文，请重试或换个问题。", "stop"))
+		msg := "上游大模型本次未返回有效正文，请重试或换个问题。"
+		if !thinkStart.IsZero() {
+			msg = fmt.Sprintf("上游大模型（%s）思考耗时 %.1fs 后提前中断未输出正文，建议重试或切换更快模型。", app.openaiConf.Model, totalDur.Seconds())
+		}
+		_ = stream.Send(app.buildStreamChunk(resultID, msg, "stop"))
 		return nil
 	}
 
-	replyTokens, _ := tokenizer.GetTokens(&openai.ChatCompletionMessage{
-		Role:    openai.ChatMessageRoleAssistant,
-		Content: completionContent,
-	}, app.openaiConf.Model)
-	consumed := reqTokens + replyTokens
-	kvstore.RecordLLMUsage(ctx, consumed)
+	// 优先使用上游 SSE 尾包返回的精确 usage，免去同步 HTTP 调用 tokenizer 的额外延迟
+	replyTokens := usageCompletion
+	consumed := usageTotal
+	if consumed <= 0 {
+		replyTokens, _ = tokenizer.GetTokens(&openai.ChatCompletionMessage{
+			Role:    openai.ChatMessageRoleAssistant,
+			Content: completionContent,
+		}, app.openaiConf.Model)
+		consumed = reqTokens + replyTokens
+	} else if replyTokens <= 0 {
+		replyTokens = consumed - reqTokens
+		if replyTokens < 0 {
+			replyTokens = consumed
+		}
+	}
+
+	bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer bgCancel()
+	kvstore.RecordLLMUsage(bgCtx, consumed)
 	s.busMetrics.TokensConsumedTotalCounter.Add(float64(consumed))
 
-	snap, _ := kvstore.GetStats(ctx)
-	badge := formatLLMBadge(app.openaiConf.Model, ttft, totalDur, consumed, snap)
+	snap, _ := kvstore.GetStats(bgCtx)
+	badge := formatLLMBadge(app.openaiConf.Model, thinkDur, ttft, totalDur, consumed, snap)
 	if err = stream.Send(app.buildStreamChunk(resultID, badge, "stop")); err != nil {
 		return err
 	}

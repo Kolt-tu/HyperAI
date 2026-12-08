@@ -30,6 +30,10 @@ type Config struct {
 		MinResponseTokens int     `mapstructure:"min_response_tokens"`
 		ContextTTL        int     `mapstructure:"context_ttl"`
 		ContextLen        int     `mapstructure:"context_len"`
+		// ReasoningEffort 推理强度（low/medium/high），留空则走上游默认；降低可显著缩短思考链耗时
+		ReasoningEffort string `mapstructure:"reasoning_effort"`
+		// StreamIdleTimeout 上游流式响应的空闲超时（秒），超过该时长无任何增量即中断并提示，默认 90
+		StreamIdleTimeout int `mapstructure:"stream_idle_timeout"`
 	}
 	KVStore struct {
 		Host              string  `mapstructure:"host"`

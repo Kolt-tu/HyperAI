@@ -26,14 +26,22 @@ else
   TARGETS=("$@")
 fi
 
+export DOCKER_BUILDKIT=1
+SKIP_EXISTING="${SKIP_EXISTING:-false}"
+
 TOTAL="${#TARGETS[@]}"
 IDX=0
 for svc in "${TARGETS[@]}"; do
   IDX=$((IDX + 1))
   case "$svc" in
     kvstore|tokenizer|keywords-filter|ai-chat-service|ai-chat-backend|mock-openai-api)
-      echo ">>> [$IDX/$TOTAL] 构建 localhost/aichat/${svc}:${TAG} ..."
-      docker build -t "localhost/aichat/${svc}:${TAG}" "$ROOT_DIR/${svc}"
+      IMG="localhost/aichat/${svc}:${TAG}"
+      if [[ "$SKIP_EXISTING" == "true" ]] && docker image inspect "$IMG" >/dev/null 2>&1; then
+        echo ">>> [$IDX/$TOTAL] 跳过已存在镜像 ${IMG}（代码未变更）"
+        continue
+      fi
+      echo ">>> [$IDX/$TOTAL] 构建 ${IMG} ..."
+      docker build -t "${IMG}" "$ROOT_DIR/${svc}"
       ;;
     *)
       echo "错误: 未知服务名 '$svc'（可选: ${DEV_SERVICES[*]}）" >&2

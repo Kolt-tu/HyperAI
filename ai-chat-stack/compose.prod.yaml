@@ -9,7 +9,7 @@ version: "3.8"
 
 services:
   kvstore:
-    image: localhost/aichat/kvstore:${IMAGE_TAG:-1.0.0}
+    image: localhost/aichat/kvstore:${KVSTORE_TAG:-1.0.0}
     networks:
       - ai-chat-net
     ports:
@@ -33,7 +33,7 @@ services:
         condition: on-failure
 
   tokenizer:
-    image: localhost/aichat/tokenizer:${IMAGE_TAG:-1.0.0}
+    image: localhost/aichat/tokenizer:${TOKENIZER_TAG:-1.0.0}
     networks:
       - ai-chat-net
     healthcheck:
@@ -55,7 +55,7 @@ services:
         order: start-first
 
   sensitive:
-    image: localhost/aichat/keywords-filter:${IMAGE_TAG:-1.0.0}
+    image: localhost/aichat/keywords-filter:${FILTER_TAG:-1.0.0}
     networks:
       - ai-chat-net
     entrypoint: ["./filter-server"]
@@ -84,7 +84,7 @@ services:
         order: start-first
 
   keywords:
-    image: localhost/aichat/keywords-filter:${IMAGE_TAG:-1.0.0}
+    image: localhost/aichat/keywords-filter:${FILTER_TAG:-1.0.0}
     networks:
       - ai-chat-net
     entrypoint: ["./filter-server"]
@@ -113,7 +113,7 @@ services:
         order: start-first
 
   ai-chat-service:
-    image: localhost/aichat/ai-chat-service:${IMAGE_TAG:-1.0.0}
+    image: localhost/aichat/ai-chat-service:${SERVICE_TAG:-1.0.0}
     networks:
       - ai-chat-net
     entrypoint: ["./chat-server"]
@@ -140,7 +140,7 @@ services:
         order: start-first
 
   ai-chat-backend:
-    image: localhost/aichat/ai-chat-backend:${IMAGE_TAG:-1.0.0}
+    image: localhost/aichat/ai-chat-backend:${BACKEND_TAG:-1.0.0}
     networks:
       - ai-chat-net
     ports:
@@ -177,23 +177,23 @@ volumes:
 
 configs:
   kvstore-conf:
-    name: aichat_kvstore-conf-${CONFIG_HASH:-v1}
+    name: aichat_kvstore-conf-${KVSTORE_CONF_HASH:-v1}
     file: ./configs/prod/kvstore.conf
   sensitive-conf:
-    name: aichat_sensitive-conf-${CONFIG_HASH:-v1}
+    name: aichat_sensitive-conf-${SENSITIVE_CONF_HASH:-v1}
     file: ./configs/prod/sensitive.yaml
   sensitive-dict:
-    name: aichat_sensitive-dict-${CONFIG_HASH:-v1}
+    name: aichat_sensitive-dict-${SENSITIVE_CONF_HASH:-v1}
     file: ../keywords-filter/configs/sensitive-dict.txt
   keywords-conf:
-    name: aichat_keywords-conf-${CONFIG_HASH:-v1}
+    name: aichat_keywords-conf-${KEYWORDS_CONF_HASH:-v1}
     file: ./configs/prod/keywords.yaml
   keywords-dict:
-    name: aichat_keywords-dict-${CONFIG_HASH:-v1}
+    name: aichat_keywords-dict-${KEYWORDS_CONF_HASH:-v1}
     file: ../keywords-filter/configs/keywords-dict.txt
   chat-service-conf:
-    name: aichat_chat-service-conf-${CONFIG_HASH:-v1}
+    name: aichat_chat-service-conf-${SERVICE_CONF_HASH:-v1}
     file: ./configs/prod/ai-chat-service.yaml
   chat-backend-conf:
-    name: aichat_chat-backend-conf-${CONFIG_HASH:-v1}
+    name: aichat_chat-backend-conf-${BACKEND_CONF_HASH:-v1}
     file: ./configs/prod/ai-chat-backend.yaml

@@ -41,8 +41,9 @@ var (
 			ExpectContinueTimeout: 1 * time.Second,
 		},
 	}
-	proxyClientsMu sync.Mutex
-	proxyClients   = map[string]*http.Client{}
+	proxyClientsMu    sync.Mutex
+	proxyClients      = map[string]*http.Client{}
+	botDescTokenCache sync.Map // key: model + "\x00" + botDesc -> int
 )
 
 type openaiConf struct {
@@ -59,6 +60,8 @@ type openaiConf struct {
 	ContextTTL        int
 	ContextLen        int
 	MinResponseTokens int
+	ReasoningEffort   string
+	StreamIdleTimeout int
 }
 
 type app struct {
@@ -81,6 +84,8 @@ func (s *chatService) newApp(in *proto.ChatCompletionRequest, contextCache chat_
 		ContextTTL:        s.config.Chat.ContextTTL,
 		ContextLen:        s.config.Chat.ContextLen,
 		MinResponseTokens: s.config.Chat.MinResponseTokens,
+		ReasoningEffort:   s.config.Chat.ReasoningEffort,
+		StreamIdleTimeout: s.config.Chat.StreamIdleTimeout,
 	}
 	if in.ChatParam != nil {
 		if in.ChatParam.Model != "" {
@@ -192,6 +197,13 @@ func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream
 	} else {
 		req.MaxTokens = avail
 	}
+	if stream {
+		// 让上游在尾包直接回传精确 usage，省去流结束后再同步调用 tokenizer 的 HTTP 耗时
+		req.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
+	}
+	if a.openaiConf.ReasoningEffort != "" {
+		req.ReasoningEffort = a.openaiConf.ReasoningEffort
+	}
 	return
 }
 
@@ -203,10 +215,16 @@ func (a *app) rebuildMessages(contextList []*chat_context.ChatMessage, currMessa
 			Role:    openai.ChatMessageRoleSystem,
 			Content: a.openaiConf.BotDesc,
 		}
-		botTokens, err = tokenizer.GetTokens(&sysMessage, a.openaiConf.Model)
-		if err != nil {
-			log.Error(err)
-			return
+		cacheKey := a.openaiConf.Model + "\x00" + a.openaiConf.BotDesc
+		if cached, ok := botDescTokenCache.Load(cacheKey); ok {
+			botTokens = cached.(int)
+		} else {
+			botTokens, err = tokenizer.GetTokens(&sysMessage, a.openaiConf.Model)
+			if err != nil {
+				log.Error(err)
+				return
+			}
+			botDescTokenCache.Store(cacheKey, botTokens)
 		}
 	}
 
@@ -326,6 +344,24 @@ func (a *app) buildStreamChunk(id, content, finishReason string) *proto.ChatComp
 					Role:    openai.ChatMessageRoleAssistant,
 				},
 				FinishReason: finishReason,
+			},
+		},
+	}
+}
+
+func (a *app) buildReasoningChunk(id, reasoning string) *proto.ChatCompletionStreamResponse {
+	return &proto.ChatCompletionStreamResponse{
+		Id:      id,
+		Object:  "chat.completion.chunk",
+		Created: time.Now().Unix(),
+		Model:   a.openaiConf.Model,
+		Choices: []*proto.ChatCompletionStreamChoice{
+			{
+				Index: 0,
+				Delta: &proto.ChatCompletionStreamChoiceDelta{
+					ReasoningContent: reasoning,
+					Role:             openai.ChatMessageRoleAssistant,
+				},
 			},
 		},
 	}
