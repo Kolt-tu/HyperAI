@@ -47,7 +47,7 @@ export APP_ENV
 export LOG_LEVEL="${LOG_LEVEL:-$([[ "$APP_ENV" == "dev" ]] && echo debug || echo info)}"
 export GIN_MODE="${GIN_MODE:-$([[ "$APP_ENV" == "dev" ]] && echo debug || echo release)}"
 export LLM_PROXY_URL="${LLM_PROXY_URL:-}"
-export LLM_MODEL="${LLM_MODEL:-gpt-5.6-luna}"
+export LLM_MODEL="${LLM_MODEL:-deepseek-flash}"
 export KVSTORE_ENABLE_CACHE="${KVSTORE_ENABLE_CACHE:-true}"
 export KVSTORE_ENABLE_SEMANTIC="${KVSTORE_ENABLE_SEMANTIC:-true}"
 export SEMANTIC_THRESHOLD="${SEMANTIC_THRESHOLD:-0.85}"

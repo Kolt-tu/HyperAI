@@ -150,7 +150,7 @@ deploy_prod:
         printf 'LLM_BASE_URL=%s\n' "${LLM_BASE_URL:-https://codeapi.icu/v1}"
         printf 'LLM_API_KEY=%s\n' "${LLM_API_KEY}"
         printf 'LLM_PROXY_URL=%s\n' "${LLM_PROXY_URL:-}"
-        printf 'LLM_MODEL=%s\n' "${LLM_MODEL:-gpt-5.6-luna}"
+        printf 'LLM_MODEL=%s\n' "${LLM_MODEL:-deepseek-flash}"
         printf 'KVSTORE_ENABLE_CACHE=%s\n' "${KVSTORE_ENABLE_CACHE:-true}"
         printf 'KVSTORE_ENABLE_SEMANTIC=%s\n' "${KVSTORE_ENABLE_SEMANTIC:-true}"
         printf 'SEMANTIC_THRESHOLD=%s\n' "${SEMANTIC_THRESHOLD:-0.85}"
