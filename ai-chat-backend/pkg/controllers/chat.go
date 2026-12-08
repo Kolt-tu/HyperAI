@@ -29,6 +29,7 @@ type ChatMessageRequestOptions struct {
 }
 
 type ChatMessage struct {
+	Status          string      `json:"status,omitempty"`
 	ID              string      `json:"id"`
 	Text            string      `json:"text"`
 	Role            string      `json:"role"`
@@ -105,6 +106,7 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 
 	messageID := uuid.New().String()
 	result := ChatMessage{
+		Status:          "Success",
 		ID:              uuid.New().String(),
 		Role:            "assistant",
 		Text:            "",
