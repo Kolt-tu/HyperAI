@@ -279,6 +279,31 @@ func (a *app) getContext(pid string) []*chat_context.ChatMessage {
 	return list
 }
 
+// findTopicAnchor 从 HyperKV 上下文链中回溯当前会话最近一条独立用户提问，作为多轮追问语境化缓存的主题锚点
+func (a *app) findTopicAnchor(pid string) string {
+	if pid == "" {
+		return ""
+	}
+	list := a.getContext(pid)
+	fallback := ""
+	for _, item := range list {
+		if item == nil || item.Message.Role != openai.ChatMessageRoleUser {
+			continue
+		}
+		content := strings.TrimSpace(item.Message.Content)
+		if content == "" {
+			continue
+		}
+		if fallback == "" {
+			fallback = content
+		}
+		if !isContextDependentFollowUp(content) {
+			return content
+		}
+	}
+	return fallback
+}
+
 func (a *app) sensitive(in *proto.ChatCompletionRequest) (bool, string, error) {
 	pool := keywords_filter.GetSensitiveClientPool()
 	conn := pool.Get()

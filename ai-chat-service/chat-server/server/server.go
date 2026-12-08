@@ -130,8 +130,8 @@ func (s *chatService) saveTurnContextAsync(in *proto.ChatCompletionRequest, resu
 }
 
 // persistQAAsync 异步将问答缓存、语义向量、关键词、全量对话记录全部落盘到自研 HyperKV
-// 仅对单轮独立提问（allowCache=true）写入精确缓存与语义向量，避免多轮追问污染独立问答缓存
-func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens, reqTokens, replyTokens int, queryVec []float32, model, source string, allowCache bool) {
+// cacheQuery 在独立提问时等于 question，在可缓存的多轮追问时为“上一轮主题 -> 当前追问”
+func (s *chatService) persistQAAsync(a *app, question, cacheQuery, answer string, currTokens, reqTokens, replyTokens int, queryVec []float32, model, source string, allowCache bool) {
 	if strings.TrimSpace(answer) == "" {
 		return
 	}
@@ -144,11 +144,11 @@ func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens
 			s.busMetrics.KeywordsQuestionsTotalCounter.Inc()
 		}
 
-		if source == "llm" && allowCache {
+		if source == "llm" && allowCache && strings.TrimSpace(cacheQuery) != "" {
 			// 若前面尚未生成向量，异步补生成并写入 HyperKV 原生向量索引（统一小写规范化提升召回率）
 			vec := queryVec
 			if len(vec) == 0 && s.config.KVStore.EnableSemantic {
-				if v, err := tokenizer.GetEmbedding(kvstore.NormalizeQuestion(question)); err == nil {
+				if v, err := tokenizer.GetEmbedding(kvstore.NormalizeQuestion(cacheQuery)); err == nil {
 					vec = v
 				} else {
 					log.Error("异步生成语义向量失败: ", err)
@@ -156,7 +156,7 @@ func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens
 			}
 			totalTokens := reqTokens + replyTokens
 			qa := &kvstore.CachedQA{
-				Question:         question,
+				Question:         cacheQuery,
 				Answer:           answer,
 				PromptTokens:     reqTokens,
 				CompletionTokens: replyTokens,
@@ -187,13 +187,34 @@ func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens
 	}()
 }
 
+// resolveCacheQuery 根据当前提问与多轮上下文决定是否允许走 HyperKV 缓存以及实际检索/落盘的查询指纹：
+//   - 独立问题：直接使用原问题（allowCache=true）
+//   - 语境化追问（如“把它改成C++版本”/“加上删除功能”）：从 HyperKV 上下文链回溯上一轮主题，拼装“主题 -> 追问”做精确/语义检索
+//   - 强随机/纠错续写类追问（如“继续”/“换一个”/“报错了”）：跳过缓存（allowCache=false）
+func (s *chatService) resolveCacheQuery(a *app, in *proto.ChatCompletionRequest) (cacheQuery string, allowCache bool) {
+	if !in.EnableContext {
+		return in.Message, true
+	}
+	if !isContextDependentFollowUp(in.Message) {
+		return in.Message, true
+	}
+	if isNonCacheableFollowUp(in.Message) {
+		return "", false
+	}
+	anchor := a.findTopicAnchor(in.Pid)
+	if anchor == "" {
+		return "", false
+	}
+	return buildContextualCacheQuery(anchor, in.Message), true
+}
+
 // lookupCache 依次执行：L1 HyperKV 精确缓存 -> L2 本地 ONNX 向量生成 + HyperKV 原生余弦相似度检索
-func (s *chatService) lookupCache(ctx context.Context, question string) (qa *kvstore.CachedQA, isSemantic bool, sim float32, vec []float32, hit bool) {
-	if !s.config.KVStore.EnableCache {
+func (s *chatService) lookupCache(ctx context.Context, cacheQuery string) (qa *kvstore.CachedQA, isSemantic bool, sim float32, vec []float32, hit bool) {
+	if !s.config.KVStore.EnableCache || strings.TrimSpace(cacheQuery) == "" {
 		return nil, false, 0, nil, false
 	}
 	// L1: O(1) 精确命中
-	if cached, ok, err := kvstore.GetExactQA(ctx, question); err != nil {
+	if cached, ok, err := kvstore.GetExactQA(ctx, cacheQuery); err != nil {
 		log.Error("查询 HyperKV 精确缓存失败: ", err)
 	} else if ok {
 		return cached, false, 1.0, nil, true
@@ -202,19 +223,23 @@ func (s *chatService) lookupCache(ctx context.Context, question string) (qa *kvs
 	// L2: 近似语义向量检索（本地 ONNX bge-small-zh-v1.5 + HyperKV 原生 VSEARCH）
 	// 若 HyperKV 中尚无任何向量（例如刚 FLUSHALL 冷启动），短路跳过同步向量推理，交由回答后的异步落盘补齐
 	if s.config.KVStore.EnableSemantic && kvstore.GetVectorCount(ctx) != 0 {
-		qvec, err := tokenizer.GetEmbedding(kvstore.NormalizeQuestion(question))
+		qvec, err := tokenizer.GetEmbedding(kvstore.NormalizeQuestion(cacheQuery))
 		if err != nil {
 			log.Error("生成查询向量失败: ", err)
 			return nil, false, 0, nil, false
 		}
 		vec = qvec
 		threshold := float32(s.config.KVStore.SemanticThreshold)
+		// 语境化追问提高门槛到至少 0.88，避免不同主题间（实测 ~0.76~0.80）串台，同时稳定命中同主题追问（实测 ~0.90~0.94）
+		if isContextualCacheQuery(cacheQuery) && threshold < 0.88 {
+			threshold = 0.88
+		}
 		cands, err := kvstore.SearchSemanticQACandidates(ctx, qvec, threshold, 5)
 		if err != nil {
 			log.Error("HyperKV 向量语义检索失败: ", err)
 		} else {
 			for _, cand := range cands {
-				if hasLanguageConflict(question, cand.QA.Question) {
+				if !isSemanticCandidateCompatible(cacheQuery, cand.QA.Question) {
 					continue
 				}
 				return cand.QA, true, cand.Score, vec, true
@@ -242,9 +267,9 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	}
 
 	var queryVec []float32
-	allowCache := !in.EnableContext || !isContextDependentFollowUp(in.Message)
+	cacheQuery, allowCache := s.resolveCacheQuery(app, in)
 	if allowCache {
-		if cached, isSem, sim, qvec, hit := s.lookupCache(ctx, in.Message); hit {
+		if cached, isSem, sim, qvec, hit := s.lookupCache(ctx, cacheQuery); hit {
 			saved := estimateSavedTokens(cached, in.Message, app.openaiConf.Model)
 			kvstore.RecordCacheHit(ctx, isSem, saved)
 			if isSem {
@@ -263,7 +288,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 			if isSem {
 				source = "semantic_cache"
 			}
-			s.persistQAAsync(app, in.Message, cached.Answer, 0, 0, cached.CompletionTokens, qvec, app.openaiConf.Model, source, false)
+			s.persistQAAsync(app, in.Message, cacheQuery, cached.Answer, 0, 0, cached.CompletionTokens, qvec, app.openaiConf.Model, source, false)
 			return res, nil
 		} else {
 			queryVec = qvec
@@ -316,7 +341,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 			resultID = uuid.New().String()
 		}
 		s.saveTurnContextAsync(in, resultID, currMessage, currTokens, answer, app.openaiConf.Model, app.openaiConf.ContextTTL)
-		s.persistQAAsync(app, in.Message, answer, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", allowCache)
+		s.persistQAAsync(app, in.Message, cacheQuery, answer, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", allowCache)
 	}
 	return res, nil
 }
@@ -348,9 +373,9 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	}
 
 	var queryVec []float32
-	allowCache := !in.EnableContext || !isContextDependentFollowUp(in.Message)
+	cacheQuery, allowCache := s.resolveCacheQuery(app, in)
 	if allowCache {
-		if cached, isSem, sim, qvec, hit := s.lookupCache(reqCtx, in.Message); hit {
+		if cached, isSem, sim, qvec, hit := s.lookupCache(reqCtx, cacheQuery); hit {
 			saved := estimateSavedTokens(cached, in.Message, app.openaiConf.Model)
 			kvstore.RecordCacheHit(reqCtx, isSem, saved)
 			if isSem {
@@ -374,7 +399,7 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 			if isSem {
 				source = "semantic_cache"
 			}
-			s.persistQAAsync(app, in.Message, cached.Answer, 0, 0, cached.CompletionTokens, qvec, app.openaiConf.Model, source, false)
+			s.persistQAAsync(app, in.Message, cacheQuery, cached.Answer, 0, 0, cached.CompletionTokens, qvec, app.openaiConf.Model, source, false)
 			return nil
 		} else {
 			queryVec = qvec
@@ -496,21 +521,21 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 		return nil
 	}
 
-	// 优先使用上游 SSE 尾包返回的精确 usage，免去同步 HTTP 调用 tokenizer 的额外延迟
-	replyTokens := usageCompletion
-	consumed := usageTotal
-	if consumed <= 0 {
-		replyTokens, _ = tokenizer.GetTokens(&openai.ChatCompletionMessage{
-			Role:    openai.ChatMessageRoleAssistant,
-			Content: completionContent,
-		}, app.openaiConf.Model)
-		consumed = reqTokens + replyTokens
-	} else if replyTokens <= 0 {
-		replyTokens = consumed - reqTokens
-		if replyTokens < 0 {
-			replyTokens = consumed
+	// 使用本地离线 tokenizer 计算真实问答 Token（仅 ~8-20ms），
+	// 避免部分中转站通道在服务端注入数千 token 隐藏系统提示词导致 usage.PromptTokens 虚高失真
+	replyTokens, err := tokenizer.GetTokens(&openai.ChatCompletionMessage{
+		Role:    openai.ChatMessageRoleAssistant,
+		Content: completionContent,
+	}, app.openaiConf.Model)
+	if err != nil || replyTokens <= 0 {
+		if usageCompletion > 0 {
+			replyTokens = usageCompletion
+		} else {
+			replyTokens = len([]rune(completionContent))
 		}
 	}
+	consumed := reqTokens + replyTokens
+	_ = usageTotal
 
 	bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer bgCancel()
@@ -524,6 +549,6 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	}
 
 	s.saveTurnContextAsync(in, resultID, currMessage, currTokens, completionContent, app.openaiConf.Model, app.openaiConf.ContextTTL)
-	s.persistQAAsync(app, in.Message, completionContent, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", allowCache)
+	s.persistQAAsync(app, in.Message, cacheQuery, completionContent, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", allowCache)
 	return nil
 }
