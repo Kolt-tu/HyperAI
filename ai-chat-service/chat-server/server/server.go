@@ -71,8 +71,8 @@ func formatCacheBadge(isSemantic bool, sim float32, latency time.Duration, saved
 	return fmt.Sprintf("\n\n---\n> %s ｜ 耗时 **%dms** ｜ 本次节省 **%d tokens**", header, ms, savedNow)
 }
 
-func formatLLMBadge(model string, thinkDur, ttft, total time.Duration, consumedNow int, snap *kvstore.StatsSnapshot) string {
-	header := fmt.Sprintf("☁️ **来源：公有大模型生成（%s）**", model)
+func formatLLMBadge(thinkDur, ttft, total time.Duration, consumedNow int, snap *kvstore.StatsSnapshot) string {
+	header := "☁️ **来源：公有大模型生成**"
 	timing := fmt.Sprintf("首字 **%.2fs** · 总耗时 **%.2fs**", ttft.Seconds(), total.Seconds())
 	if thinkDur >= 500*time.Millisecond {
 		timing = fmt.Sprintf("思考 **%.1fs** · 首字 **%.2fs** · 总耗时 **%.2fs**", thinkDur.Seconds(), ttft.Seconds(), total.Seconds())
@@ -145,10 +145,10 @@ func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens
 		}
 
 		if source == "llm" && allowCache {
-			// 若前面尚未生成向量，异步补生成并写入 HyperKV 原生向量索引
+			// 若前面尚未生成向量，异步补生成并写入 HyperKV 原生向量索引（统一小写规范化提升召回率）
 			vec := queryVec
 			if len(vec) == 0 && s.config.KVStore.EnableSemantic {
-				if v, err := tokenizer.GetEmbedding(question); err == nil {
+				if v, err := tokenizer.GetEmbedding(kvstore.NormalizeQuestion(question)); err == nil {
 					vec = v
 				} else {
 					log.Error("异步生成语义向量失败: ", err)
@@ -202,17 +202,23 @@ func (s *chatService) lookupCache(ctx context.Context, question string) (qa *kvs
 	// L2: 近似语义向量检索（本地 ONNX bge-small-zh-v1.5 + HyperKV 原生 VSEARCH）
 	// 若 HyperKV 中尚无任何向量（例如刚 FLUSHALL 冷启动），短路跳过同步向量推理，交由回答后的异步落盘补齐
 	if s.config.KVStore.EnableSemantic && kvstore.GetVectorCount(ctx) != 0 {
-		qvec, err := tokenizer.GetEmbedding(question)
+		qvec, err := tokenizer.GetEmbedding(kvstore.NormalizeQuestion(question))
 		if err != nil {
 			log.Error("生成查询向量失败: ", err)
 			return nil, false, 0, nil, false
 		}
 		vec = qvec
 		threshold := float32(s.config.KVStore.SemanticThreshold)
-		if cached, score, ok, err := kvstore.SearchSemanticQA(ctx, qvec, threshold); err != nil {
+		cands, err := kvstore.SearchSemanticQACandidates(ctx, qvec, threshold, 5)
+		if err != nil {
 			log.Error("HyperKV 向量语义检索失败: ", err)
-		} else if ok {
-			return cached, true, score, vec, true
+		} else {
+			for _, cand := range cands {
+				if hasLanguageConflict(question, cand.QA.Question) {
+					continue
+				}
+				return cand.QA, true, cand.Score, vec, true
+			}
 		}
 	}
 	return nil, false, 0, vec, false
@@ -236,7 +242,8 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	}
 
 	var queryVec []float32
-	if !in.EnableContext {
+	allowCache := !in.EnableContext || !isContextDependentFollowUp(in.Message)
+	if allowCache {
 		if cached, isSem, sim, qvec, hit := s.lookupCache(ctx, in.Message); hit {
 			saved := estimateSavedTokens(cached, in.Message, app.openaiConf.Model)
 			kvstore.RecordCacheHit(ctx, isSem, saved)
@@ -289,7 +296,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	s.busMetrics.TokensConsumedTotalCounter.Add(float64(consumed))
 	snap, _ := kvstore.GetStats(ctx)
 	totalDur := time.Since(startTime)
-	badge := formatLLMBadge(app.openaiConf.Model, 0, totalDur, totalDur, consumed, snap)
+	badge := formatLLMBadge(0, totalDur, totalDur, consumed, snap)
 
 	res := &proto.ChatCompletionResponse{}
 	rawBytes, err := json.Marshal(resp)
@@ -309,7 +316,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 			resultID = uuid.New().String()
 		}
 		s.saveTurnContextAsync(in, resultID, currMessage, currTokens, answer, app.openaiConf.Model, app.openaiConf.ContextTTL)
-		s.persistQAAsync(app, in.Message, answer, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", !in.EnableContext)
+		s.persistQAAsync(app, in.Message, answer, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", allowCache)
 	}
 	return res, nil
 }
@@ -341,7 +348,8 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	}
 
 	var queryVec []float32
-	if !in.EnableContext {
+	allowCache := !in.EnableContext || !isContextDependentFollowUp(in.Message)
+	if allowCache {
 		if cached, isSem, sim, qvec, hit := s.lookupCache(reqCtx, in.Message); hit {
 			saved := estimateSavedTokens(cached, in.Message, app.openaiConf.Model)
 			kvstore.RecordCacheHit(reqCtx, isSem, saved)
@@ -482,7 +490,7 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	if strings.TrimSpace(completionContent) == "" {
 		msg := "上游大模型本次未返回有效正文，请重试或换个问题。"
 		if !thinkStart.IsZero() {
-			msg = fmt.Sprintf("上游大模型（%s）思考耗时 %.1fs 后提前中断未输出正文，建议重试或切换更快模型。", app.openaiConf.Model, totalDur.Seconds())
+			msg = fmt.Sprintf("云端大模型思考耗时 %.1fs 后提前中断未输出正文，请稍后重试。", totalDur.Seconds())
 		}
 		_ = stream.Send(app.buildStreamChunk(resultID, msg, "stop"))
 		return nil
@@ -510,12 +518,12 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	s.busMetrics.TokensConsumedTotalCounter.Add(float64(consumed))
 
 	snap, _ := kvstore.GetStats(bgCtx)
-	badge := formatLLMBadge(app.openaiConf.Model, thinkDur, ttft, totalDur, consumed, snap)
+	badge := formatLLMBadge(thinkDur, ttft, totalDur, consumed, snap)
 	if err = stream.Send(app.buildStreamChunk(resultID, badge, "stop")); err != nil {
 		return err
 	}
 
 	s.saveTurnContextAsync(in, resultID, currMessage, currTokens, completionContent, app.openaiConf.Model, app.openaiConf.ContextTTL)
-	s.persistQAAsync(app, in.Message, completionContent, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", !in.EnableContext)
+	s.persistQAAsync(app, in.Message, completionContent, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", allowCache)
 	return nil
 }

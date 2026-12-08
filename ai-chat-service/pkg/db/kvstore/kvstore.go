@@ -163,9 +163,16 @@ func ContextKey(key string, parts ...string) string {
 	return full + "_" + strings.Join(parts, "_")
 }
 
+// NormalizeQuestion 规范化问题文本（去首尾空白、ASCII 转小写、去末尾中英文标点），提升精确与语义缓存命中率
+func NormalizeQuestion(question string) string {
+	norm := strings.ToLower(strings.TrimSpace(question))
+	norm = strings.TrimRight(norm, "？?。!！，, ")
+	return strings.TrimSpace(norm)
+}
+
 // BuildKey 将用户输入规范化为精确问答缓存 Key
 func BuildKey(question string) string {
-	norm := strings.TrimSpace(question)
+	norm := NormalizeQuestion(question)
 	if len(norm) <= 512 {
 		return "qa:" + norm
 	}
@@ -224,27 +231,51 @@ func GetVectorCount(ctx context.Context) int64 {
 	return n
 }
 
-// SearchSemanticQA 调用 HyperKV 原生 VSEARCH 余弦相似度检索近似语义缓存
-func SearchSemanticQA(ctx context.Context, vec []float32, threshold float32) (*CachedQA, float32, bool, error) {
+// SemanticCandidate 表示 HyperKV 语义检索返回的单条候选问答
+type SemanticCandidate struct {
+	QA    *CachedQA
+	Score float32
+}
+
+// SearchSemanticQACandidates 返回 Top-K 条高于阈值的语义候选，便于业务层做编程语言/意图防误命中校验
+func SearchSemanticQACandidates(ctx context.Context, vec []float32, threshold float32, topK int) ([]SemanticCandidate, error) {
 	if pool == nil || len(vec) == 0 {
-		return nil, 0, false, nil
+		return nil, nil
+	}
+	if topK <= 0 {
+		topK = 5
 	}
 	c := pool.Get()
 	if c == nil {
-		return nil, 0, false, fmt.Errorf("hyperkv: failed to dial")
+		return nil, fmt.Errorf("hyperkv: failed to dial")
 	}
 	defer pool.Put(c)
 
-	matches, err := c.VSearch(ctx, 1, threshold, vec)
+	matches, err := c.VSearch(ctx, topK, threshold, vec)
 	if err != nil || len(matches) == 0 {
+		return nil, err
+	}
+	results := make([]SemanticCandidate, 0, len(matches))
+	for _, m := range matches {
+		raw, err := c.Get(ctx, m.Key)
+		if err == ErrNil || err != nil || strings.TrimSpace(raw) == "" {
+			continue
+		}
+		results = append(results, SemanticCandidate{
+			QA:    decodeCachedQA(raw),
+			Score: m.Score,
+		})
+	}
+	return results, nil
+}
+
+// SearchSemanticQA 调用 HyperKV 原生 VSEARCH 余弦相似度检索近似语义缓存
+func SearchSemanticQA(ctx context.Context, vec []float32, threshold float32) (*CachedQA, float32, bool, error) {
+	cands, err := SearchSemanticQACandidates(ctx, vec, threshold, 1)
+	if err != nil || len(cands) == 0 {
 		return nil, 0, false, err
 	}
-	best := matches[0]
-	raw, err := c.Get(ctx, best.Key)
-	if err == ErrNil || err != nil || strings.TrimSpace(raw) == "" {
-		return nil, 0, false, err
-	}
-	return decodeCachedQA(raw), best.Score, true, nil
+	return cands[0].QA, cands[0].Score, true, nil
 }
 
 // SaveQAWithVector 将精确问答缓存与语义向量原子写入 HyperKV（持久化进 journal.aof）

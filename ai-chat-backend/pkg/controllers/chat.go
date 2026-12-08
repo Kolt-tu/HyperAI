@@ -55,23 +55,20 @@ func NewChatController(cnf *config.Config) *ChatController {
 	return &ChatController{config: cnf}
 }
 
-// flushInterval 自适应刷新节奏：
-// 前端每收到一帧都会用「全量 text」重新渲染 Markdown + 代码高亮并写入 localStorage，
-// 帧数 × 文本长度 是 O(n²) 开销。长代码（如红黑树）若逐 token 推送会产生数千帧直接卡死浏览器，
-// 因此文本越长，合帧间隔越大，保证整体渲染量近似线性。
-func flushInterval(textLen int, inThinking bool) time.Duration {
+// frameInterval 结合平滑吐字缓冲器（leaky-bucket smooth drip）：
+// 既保持 11~25fps 丝滑打字机手感、吸收上游 250~650ms 突发网络卡顿，
+// 又控制超长代码时的前端全量 Markdown 重绘频率，避免浏览器掉帧。
+func frameInterval(emittedBytes int, inThinking bool) time.Duration {
 	if inThinking {
 		return 300 * time.Millisecond
 	}
 	switch {
-	case textLen < 2000:
-		return 80 * time.Millisecond
-	case textLen < 8000:
-		return 150 * time.Millisecond
-	case textLen < 20000:
-		return 250 * time.Millisecond
+	case emittedBytes < 4000:
+		return 40 * time.Millisecond
+	case emittedBytes < 12000:
+		return 60 * time.Millisecond
 	default:
-		return 400 * time.Millisecond
+		return 90 * time.Millisecond
 	}
 }
 
@@ -170,13 +167,14 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 	}()
 
 	var (
-		content      strings.Builder
-		reasoning    strings.Builder
-		finishReason string
-		firstFrame   = true
-		dirty        bool
-		lastFlush    time.Time
-		start        = time.Now()
+		emitted        strings.Builder
+		pending        []rune
+		reasoning      strings.Builder
+		reasoningDirty bool
+		finishReason   string
+		firstFrame     = true
+		lastFlush      time.Time
+		start          = time.Now()
 	)
 
 	writeFrame := func(text string) bool {
@@ -198,21 +196,48 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 		}
 		ctx.Writer.Flush()
 		lastFlush = time.Now()
-		dirty = false
 		return true
 	}
 
-	currentText := func() string {
-		if content.Len() > 0 {
-			return content.String()
+	// drainStep 按漏桶平滑算法从 pending 中取出本帧字数，消除上游突发网络抖动带来的“卡一下蹦一段”
+	drainStep := func() bool {
+		if len(pending) == 0 {
+			return true
 		}
-		if reasoning.Len() > 0 {
-			return thinkingPreview(reasoning.String(), time.Since(start))
+		step := (len(pending) + 4) / 5
+		if step < 3 {
+			step = 3
 		}
-		return ""
+		if step > len(pending) {
+			step = len(pending)
+		}
+		chunk := string(pending[:step])
+		emitted.WriteString(chunk)
+		result.Delta = chunk
+		if step == len(pending) {
+			pending = pending[:0]
+		} else {
+			pending = pending[step:]
+		}
+		return writeFrame(emitted.String())
 	}
 
-	ticker := time.NewTicker(80 * time.Millisecond)
+	// flushAll 一次性刷出全部缓冲内容（用于 HyperKV 缓存秒出、流结束尾包或异常中断）
+	flushAll := func() bool {
+		if len(pending) > 0 {
+			chunk := string(pending)
+			emitted.WriteString(chunk)
+			result.Delta = chunk
+			pending = pending[:0]
+		}
+		text := emitted.String()
+		if text == "" && reasoning.Len() > 0 {
+			text = thinkingPreview(reasoning.String(), time.Since(start))
+		}
+		return writeFrame(text)
+	}
+
+	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
@@ -220,9 +245,18 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 		case <-baseCtx.Done():
 			return
 		case <-ticker.C:
-			if dirty && time.Since(lastFlush) >= flushInterval(content.Len(), content.Len() == 0 && reasoning.Len() > 0) {
-				if !writeFrame(currentText()) {
-					return
+			if len(pending) > 0 {
+				if time.Since(lastFlush) >= frameInterval(emitted.Len(), false) {
+					if !drainStep() {
+						return
+					}
+				}
+			} else if emitted.Len() == 0 && reasoningDirty {
+				if time.Since(lastFlush) >= frameInterval(0, true) {
+					reasoningDirty = false
+					if !writeFrame(thinkingPreview(reasoning.String(), time.Since(start))) {
+						return
+					}
 				}
 			}
 		case ev, ok := <-events:
@@ -230,20 +264,23 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 				return
 			}
 			if errors.Is(ev.err, io.EOF) {
-				if dirty || firstFrame {
-					writeFrame(currentText())
+				if len(pending) > 0 || firstFrame {
+					flushAll()
 				}
 				return
 			}
 			if ev.err != nil {
 				log.Error("接收下游流出错: ", ev.err)
-				// 以前端可解析的帧格式回传错误，保留已生成内容，避免出现 “undefined”
+				if len(pending) > 0 {
+					emitted.WriteString(string(pending))
+					pending = pending[:0]
+				}
 				note := fmt.Sprintf("\n\n> ⚠️ 生成中断：%v", ev.err)
-				if content.Len() == 0 {
+				if emitted.Len() == 0 {
 					note = fmt.Sprintf("> ⚠️ 服务暂时不可用，请稍后重试（%v）", ev.err)
 				}
 				finishReason = "error"
-				writeFrame(content.String() + note)
+				writeFrame(emitted.String() + note)
 				return
 			}
 			rsp := ev.rsp
@@ -256,23 +293,28 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 			choice := rsp.Choices[0]
 			if choice.Delta.ReasoningContent != "" {
 				reasoning.WriteString(choice.Delta.ReasoningContent)
-				dirty = true
+				reasoningDirty = true
+				if emitted.Len() == 0 && len(pending) == 0 && lastFlush.IsZero() {
+					reasoningDirty = false
+					if !writeFrame(thinkingPreview(reasoning.String(), time.Since(start))) {
+						return
+					}
+				}
 			}
 			if choice.Delta.Content != "" {
-				content.WriteString(choice.Delta.Content)
-				result.Delta = choice.Delta.Content
-				dirty = true
+				deltaRunes := []rune(choice.Delta.Content)
+				wasEmpty := emitted.Len() == 0 && len(pending) == 0
+				pending = append(pending, deltaRunes...)
+				// 普通流式首个小正文包立即推出，不增加首字延迟；超长整包（如 HyperKV 缓存命中）交由紧随其后的 stop 一帧秒出
+				if wasEmpty && choice.FinishReason == "" && len(deltaRunes) <= 64 {
+					if !drainStep() {
+						return
+					}
+				}
 			}
 			if choice.FinishReason != "" {
 				finishReason = choice.FinishReason
-				if !writeFrame(currentText()) {
-					return
-				}
-				continue
-			}
-			// 首个正文 / 首个思考帧立即推送，保证首字延迟不被合帧拖慢
-			if dirty && (lastFlush.IsZero() || (content.Len() > 0 && content.Len() == len(choice.Delta.Content))) {
-				if !writeFrame(currentText()) {
+				if !flushAll() {
 					return
 				}
 			}
