@@ -125,7 +125,8 @@ func (s *chatService) saveTurnContextAsync(in *proto.ChatCompletionRequest, resu
 }
 
 // persistQAAsync 异步将问答缓存、语义向量、关键词、全量对话记录全部落盘到自研 FlashKV
-func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens, reqTokens, replyTokens int, queryVec []float32, model, source string) {
+// 仅对单轮独立提问（allowCache=true）写入精确缓存与语义向量，避免多轮追问污染独立问答缓存
+func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens, reqTokens, replyTokens int, queryVec []float32, model, source string, allowCache bool) {
 	if strings.TrimSpace(answer) == "" {
 		return
 	}
@@ -138,7 +139,7 @@ func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens
 			s.busMetrics.KeywordsQuestionsTotalCounter.Inc()
 		}
 
-		if source == "llm" {
+		if source == "llm" && allowCache {
 			// 若前面尚未生成向量，异步补生成并写入 FlashKV 原生向量索引
 			vec := queryVec
 			if len(vec) == 0 && s.config.KVStore.EnableSemantic {
@@ -249,7 +250,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 			if isSem {
 				source = "semantic_cache"
 			}
-			s.persistQAAsync(app, in.Message, cached.Answer, 0, 0, cached.CompletionTokens, qvec, app.openaiConf.Model, source)
+			s.persistQAAsync(app, in.Message, cached.Answer, 0, 0, cached.CompletionTokens, qvec, app.openaiConf.Model, source, false)
 			return res, nil
 		} else {
 			queryVec = qvec
@@ -302,7 +303,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 			resultID = uuid.New().String()
 		}
 		s.saveTurnContextAsync(in, resultID, currMessage, currTokens, answer, app.openaiConf.Model, app.openaiConf.ContextTTL)
-		s.persistQAAsync(app, in.Message, answer, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm")
+		s.persistQAAsync(app, in.Message, answer, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", !in.EnableContext)
 	}
 	return res, nil
 }
@@ -357,7 +358,7 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 			if isSem {
 				source = "semantic_cache"
 			}
-			s.persistQAAsync(app, in.Message, cached.Answer, 0, 0, cached.CompletionTokens, qvec, app.openaiConf.Model, source)
+			s.persistQAAsync(app, in.Message, cached.Answer, 0, 0, cached.CompletionTokens, qvec, app.openaiConf.Model, source, false)
 			return nil
 		} else {
 			queryVec = qvec
@@ -441,6 +442,6 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	}
 
 	s.saveTurnContextAsync(in, resultID, currMessage, currTokens, completionContent, app.openaiConf.Model, app.openaiConf.ContextTTL)
-	s.persistQAAsync(app, in.Message, completionContent, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm")
+	s.persistQAAsync(app, in.Message, completionContent, currTokens, reqTokens, replyTokens, queryVec, app.openaiConf.Model, "llm", !in.EnableContext)
 	return nil
 }

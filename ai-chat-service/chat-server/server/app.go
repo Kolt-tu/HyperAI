@@ -178,11 +178,17 @@ func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream
 	if avail < 512 {
 		avail = 512
 	}
-	// GPT-5/6 与 o1/o3/o4 系列要求使用 MaxCompletionTokens，其余模型使用 MaxTokens
+	// GPT-5/6 与 o1/o3/o4 系列在 go-openai 中受 beta-limitations 校验约束：
+	// 仅使用 MaxCompletionTokens，且 temperature/top_p/penalties 须置零（走服务端默认）
 	lowerModel := strings.ToLower(a.openaiConf.Model)
 	if strings.HasPrefix(lowerModel, "gpt-5") || strings.HasPrefix(lowerModel, "gpt-6") ||
 		strings.HasPrefix(lowerModel, "o1") || strings.HasPrefix(lowerModel, "o3") || strings.HasPrefix(lowerModel, "o4") {
 		req.MaxCompletionTokens = avail
+		req.MaxTokens = 0
+		req.Temperature = 0
+		req.TopP = 0
+		req.PresencePenalty = 0
+		req.FrequencyPenalty = 0
 	} else {
 		req.MaxTokens = avail
 	}
