@@ -26,6 +26,12 @@ if [[ -z "$ENV_FILE" && -f "/etc/aichat/prod.env" ]]; then
   ENV_FILE="/etc/aichat/prod.env"
 fi
 
+# 新机器首次部署自动初始化 Docker Swarm，无需手动执行 docker swarm init
+if [[ "$(docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null || true)" != "active" ]]; then
+  echo ">>> 检测到宿主机尚未初始化 Docker Swarm，自动执行初始化..."
+  docker swarm init >/dev/null 2>&1 || docker swarm init --advertise-addr 127.0.0.1 >/dev/null
+fi
+
 cleanup() {
   if [[ "$CLEAN_RENDERED" == "true" && -d "$STACK_DIR/configs/prod" ]]; then
     rm -rf "$STACK_DIR/configs/prod"

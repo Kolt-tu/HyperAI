@@ -2,7 +2,7 @@
 # ==============================================================================
 # 本地开发环境（Dev）一键启动脚本（WSL / 开发机）
 # 特点：
-#   - 首次运行自动从 .env.dev.example 生成 .env.dev（零外部 API 费用，内置 mock-openai + mysql-dev）
+#   - 首次运行自动从 .env.dev.example 生成 .env.dev（零外部 API 费用，内置 mock-openai + 自研 HyperKV）
 #   - 动态渲染 ai-chat-stack/configs/dev/*.yaml
 #   - 启动 docker compose 并等待网关 /api/health 就绪
 # 用法：

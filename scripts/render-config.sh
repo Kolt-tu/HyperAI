@@ -46,8 +46,11 @@ fi
 export APP_ENV
 export LOG_LEVEL="${LOG_LEVEL:-$([[ "$APP_ENV" == "dev" ]] && echo debug || echo info)}"
 export GIN_MODE="${GIN_MODE:-$([[ "$APP_ENV" == "dev" ]] && echo debug || echo release)}"
+export CHAT_SERVICE_TOKEN="${CHAT_SERVICE_TOKEN:-hyperai-internal-chat-token}"
+export FILTER_TOKEN="${FILTER_TOKEN:-hyperai-internal-filter-token}"
+export LLM_BASE_URL="${LLM_BASE_URL:-https://api.deepseek.com/v1}"
 export LLM_PROXY_URL="${LLM_PROXY_URL:-}"
-export LLM_MODEL="${LLM_MODEL:-deepseek-flash}"
+export LLM_MODEL="${LLM_MODEL:-deepseek-chat}"
 export LLM_REASONING_EFFORT="${LLM_REASONING_EFFORT:-}"
 export LLM_STREAM_IDLE_TIMEOUT="${LLM_STREAM_IDLE_TIMEOUT:-90}"
 export KVSTORE_ENABLE_CACHE="${KVSTORE_ENABLE_CACHE:-true}"
