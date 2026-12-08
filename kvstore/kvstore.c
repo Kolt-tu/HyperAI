@@ -1528,9 +1528,20 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         return out_bulk(o, mbuf, mlen);
     }
 
-    if (strcasecmp(cmd, "FLUSHALL") == 0) {
+    if (strcasecmp(cmd, "FLUSHALL") == 0 || strcasecmp(cmd, "FLUSHDB") == 0) {
         if (readonly_reject(o)) return;
         kvs_flush_all();
+        if (!flag_load && g_config.role == KVS_ROLE_MASTER) {
+            if (g_config.persistence == KVS_PERSIST_JOURNAL) {
+                journal_close();
+                unlink(g_config.journal_file);
+                if (journal_open(g_config.journal_file, g_config.journal_fsync) != 0) {
+                    LOG_ERROR("FLUSHALL: reopen journal %s failed", g_config.journal_file);
+                }
+            } else if (g_config.persistence == KVS_PERSIST_SNAPSHOT) {
+                unlink(g_config.snapshot_file);
+            }
+        }
         kvs_mem_record_end();
         return out_status(o, "OK");
     }
