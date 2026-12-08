@@ -1,15 +1,15 @@
-# FlashChat · Powered by FlashKV
+# HyperAI · Powered by HyperKV
 
-> **零外部数据库依赖（无 Redis / 无 MySQL / 无云向量库）**，基于 **自研 C 语言 `FlashKV`（KV + TTL + 原生向量语义检索 + 原子统计 + `journal.aof` 持久化）+ 本地离线 ONNX 中文语义模型（`bge-small-zh-v1.5`）+ Go gRPC 流式网关 + Docker Swarm + GitLab CI/CD** 打造的极速语义缓存 AI 对话平台。
+> **零外部数据库依赖（无 Redis / 无 MySQL / 无云向量库）**，基于 **自研 C 语言 `HyperKV`（KV + TTL + 原生向量语义检索 + 原子统计 + `journal.aof` 持久化）+ 本地离线 ONNX 中文语义模型（`bge-small-zh-v1.5`）+ Go gRPC 流式网关 + Docker Swarm + GitLab CI/CD** 打造的极速语义缓存 AI 对话平台。
 
 ---
 
 ## 核心产品与技术亮点
 
-- **自研 C 语言单核全能引擎 `FlashKV`（`kvstore/`）**：
+- **自研 C 语言单核全能引擎 `HyperKV`（`kvstore/`）**：
   - NtyCo 协程网络 + 131,072 槽位 $O(1)$ Hash 引擎（50 并发实测 **64,400+ QPS**，P50 仅 **0.61ms**）；
   - 原生实现 **TTL 过期淘汰**（`SETEX` / `EXPIRE` / `TTL` / `PEXPIREAT`）、**原子计数器**（`INCR` / `INCRBY`）、**原生 float32 向量索引与余弦相似度 Top-K 检索**（`VSET` / `VSEARCH` / `VDEL` / `VSIZE`），全命令通过 `io_uring` + `mmap` `journal.aof` 跨重启无损恢复；
-  - **彻底移除外部 Redis、MySQL 与外部云向量库**，所有精确缓存、语义向量、多轮上下文、对话账本、Token 消耗与节省统计 100% 统一落盘 `FlashKV`。
+  - **彻底移除外部 Redis、MySQL 与外部云向量库**，所有精确缓存、语义向量、多轮上下文、对话账本、Token 消耗与节省统计 100% 统一落盘 `HyperKV`。
 - **L1 精确缓存 + L2 本地离线语义缓存（`tokenizer/` + `ai-chat-service/`）**：
   - 离线预烘焙 INT8 量化版 **`BAAI/bge-small-zh-v1.5`**（仅 23MB，512 维中文语义向量，CPU 推理 ~20ms，零外部 Embedding API 费用）；
   - 精确命中 **< 10ms**，近似语义改写（余弦相似度 ≥ `0.85`）**~25ms** 毫秒级直出，自动标注来源、相似度、首字/总耗时与本轮/累计节省 Token 账单。
@@ -25,7 +25,7 @@
 ## 系统架构
 
 ```text
-Browser (:7080 FlashChat Web UI + 实时 Token 节省 HUD)
+Browser (:7080 HyperAI Web UI + 实时 Token 节省 HUD)
     │  HTTP NDJSON 流式转发 + /api/stats
     ▼
 ai-chat-backend (Go/Gin 网关, 限流/CORS/静态托管)
@@ -35,7 +35,7 @@ ai-chat-service (Go 核心对话引擎 + 纯标准库 RESP2 客户端 + HTTP/2 �
     ├── sensitive-filter (Go/gRPC/DFA 敏感词拦截 :50053)
     ├── keywords-filter  (Go/gRPC/DFA 关键词异步提取 :50054)
     ├── tokenizer        (Python Flask: tiktoken 分词 + 本地离线 ONNX bge-small-zh-v1.5 /embed :3002)
-    ├── FlashKV          (自研 C 语言: O(1) Hash + TTL + VSET/VSEARCH 向量检索 + INCRBY 统计 + AOF :2000)
+    ├── HyperKV          (自研 C 语言: O(1) Hash + TTL + VSET/VSEARCH 向量检索 + INCRBY 统计 + AOF :2000)
     └── Public LLM API   (OpenAI 兼容 SSE 流式大模型)
 ```
 

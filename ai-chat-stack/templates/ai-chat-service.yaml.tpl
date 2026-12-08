@@ -15,11 +15,11 @@ chat:
   top_p: 0.9
   presence_penalty: 0
   frequency_penalty: 0
-  bot_desc: "你是 FlashChat，由自研 FlashKV 存储与语义向量引擎驱动的极速 AI 助手，请用清晰、简洁、准确的中文回答问题。"
+  bot_desc: "你是 HyperAI，由自研 HyperKV 存储与语义向量引擎驱动的极速 AI 助手，请用清晰、简洁、准确的中文回答问题。"
   min_response_tokens: 8192
   context_ttl: 1800
   context_len: 4
-# 纯自研单引擎：FlashKV 统一承接精确缓存、原生语义向量检索、多轮上下文、对话账本与 Token 统计
+# 纯自研单引擎：HyperKV 统一承接精确缓存、原生语义向量检索、多轮上下文、对话账本与 Token 统计
 kvstore:
   host: "kvstore"
   port: 2000

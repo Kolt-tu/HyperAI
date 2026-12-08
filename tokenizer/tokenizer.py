@@ -24,7 +24,7 @@ def _init_embedder():
     model_path = os.path.join(MODEL_DIR, "model_quantized.onnx")
     tok_path = os.path.join(MODEL_DIR, "tokenizer.json")
     if not (os.path.isfile(model_path) and os.path.isfile(tok_path)):
-        print(f"[FlashChat Embedder] 未检测到本地 ONNX 模型 ({MODEL_DIR})，降级为轻量哈希向量")
+        print(f"[HyperAI Embedder] 未检测到本地 ONNX 模型 ({MODEL_DIR})，降级为轻量哈希向量")
         return
     try:
         import onnxruntime as ort
@@ -42,9 +42,9 @@ def _init_embedder():
         _embed_tokenizer = Tokenizer.from_file(tok_path)
         _embed_tokenizer.enable_truncation(max_length=512)
         _embed_backend = "onnx-bge-small-zh-v1.5-int8"
-        print(f"[FlashChat Embedder] 本地 ONNX 中文语义模型加载成功: {_embed_backend} (dim={EMBED_DIM})")
+        print(f"[HyperAI Embedder] 本地 ONNX 中文语义模型加载成功: {_embed_backend} (dim={EMBED_DIM})")
     except Exception as e:
-        print(f"[FlashChat Embedder] ONNX 加载失败，降级为轻量哈希向量: {e}")
+        print(f"[HyperAI Embedder] ONNX 加载失败，降级为轻量哈希向量: {e}")
 
 
 def _embed_fallback(text: str):

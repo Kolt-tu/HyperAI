@@ -1,6 +1,6 @@
-# FlashChat · Powered by FlashKV 生产部署指南
+# HyperAI · Powered by HyperKV 生产部署指南
 
-> 本系统已实现 **100% 零外部数据库依赖（无 MySQL / 无 Redis / 无云向量库）**，**宿主机仅需安装 Docker**，所有精确缓存、语义向量、多轮上下文、对话记录与 Token 统计全部持久化在自研 C 语言引擎 **`FlashKV`** 中，全部 6 个微服务运行在 Docker Swarm 私有 `overlay` 网络中，对公网仅暴露 `7080` 端口。
+> 本系统已实现 **100% 零外部数据库依赖（无 MySQL / 无 Redis / 无云向量库）**，**宿主机仅需安装 Docker**，所有精确缓存、语义向量、多轮上下文、对话记录与 Token 统计全部持久化在自研 C 语言引擎 **`HyperKV`** 中，全部 6 个微服务运行在 Docker Swarm 私有 `overlay` 网络中，对公网仅暴露 `7080` 端口。
 
 ---
 

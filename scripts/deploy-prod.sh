@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# FlashChat 生产环境（Prod）Docker Swarm 零停机滚动部署脚本
-# 零外部数据库依赖（无 MySQL / 无 Redis / 无云向量库），全部数据由自研 FlashKV 承载
+# HyperAI 生产环境（Prod）Docker Swarm 零停机滚动部署脚本
+# 零外部数据库依赖（无 MySQL / 无 Redis / 无云向量库），全部数据由自研 HyperKV 承载
 # ==============================================================================
 set -euo pipefail
 
@@ -26,13 +26,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo ">>> [1/5] 渲染 FlashChat 生产配置（动态注入密钥，不落入 Git）..."
+echo ">>> [1/5] 渲染 HyperAI 生产配置（动态注入密钥，不落入 Git）..."
 bash "$ROOT_DIR/scripts/render-config.sh" prod "$ENV_FILE"
 CONFIG_HASH="$(cat "$STACK_DIR/configs/prod/.config_hash")"
 export IMAGE_TAG CONFIG_HASH PROD_PUBLISH_PORT KVSTORE_PUBLISH_PORT
 
 if [[ "$SKIP_BUILD" != "true" ]]; then
-  echo ">>> [2/5] 构建 FlashChat 全部 5 个微服务镜像 (TAG=${IMAGE_TAG}) ..."
+  echo ">>> [2/5] 构建 HyperAI 全部 5 个微服务镜像 (TAG=${IMAGE_TAG}) ..."
   bash "$STACK_DIR/build-images.sh" "$IMAGE_TAG"
 else
   echo ">>> [2/5] SKIP_BUILD=true，跳过镜像构建"
@@ -63,4 +63,4 @@ for cid in $(docker config ls --format '{{.Name}}' | grep "^${STACK_NAME}_" | gr
   docker config rm "$cid" >/dev/null 2>&1 || true
 done
 
-echo ">>> FlashChat 生产环境部署并验收成功！(TAG=${IMAGE_TAG}, CONFIG_HASH=${CONFIG_HASH})"
+echo ">>> HyperAI 生产环境部署并验收成功！(TAG=${IMAGE_TAG}, CONFIG_HASH=${CONFIG_HASH})"

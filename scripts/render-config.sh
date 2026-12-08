@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# FlashChat 动态配置渲染脚本（模板 + 环境变量 -> 真实 YAML，零外部数据库依赖）
+# HyperAI 动态配置渲染脚本（模板 + 环境变量 -> 真实 YAML，零外部数据库依赖）
 # 用法：
 #   bash scripts/render-config.sh <dev|prod> [env_file]
 # ==============================================================================
@@ -112,4 +112,4 @@ CONFIG_HASH="$(cat \
   | sha256sum | awk '{print substr($1,1,8)}')"
 
 echo "$CONFIG_HASH" > "$OUT_DIR/.config_hash"
-echo ">>> [$APP_ENV] FlashChat 配置渲染完成: $OUT_DIR (CONFIG_HASH=$CONFIG_HASH)"
+echo ">>> [$APP_ENV] HyperAI 配置渲染完成: $OUT_DIR (CONFIG_HASH=$CONFIG_HASH)"

@@ -55,9 +55,9 @@ func estimateSavedTokens(qa *kvstore.CachedQA, question, model string) int {
 func formatCacheBadge(isSemantic bool, sim float32, latency time.Duration, savedNow int, snap *kvstore.StatsSnapshot) string {
 	var header string
 	if isSemantic {
-		header = fmt.Sprintf("🧠 **来源：FlashKV 近似语义缓存命中（相似度 %.2f）**", sim)
+		header = fmt.Sprintf("🧠 **来源：HyperKV 近似语义缓存命中（相似度 %.2f）**", sim)
 	} else {
-		header = "⚡ **来源：FlashKV 精确缓存命中**"
+		header = "⚡ **来源：HyperKV 精确缓存命中**"
 	}
 	ms := latency.Milliseconds()
 	if ms < 1 {
@@ -124,7 +124,7 @@ func (s *chatService) saveTurnContextAsync(in *proto.ChatCompletionRequest, resu
 	}()
 }
 
-// persistQAAsync 异步将问答缓存、语义向量、关键词、全量对话记录全部落盘到自研 FlashKV
+// persistQAAsync 异步将问答缓存、语义向量、关键词、全量对话记录全部落盘到自研 HyperKV
 // 仅对单轮独立提问（allowCache=true）写入精确缓存与语义向量，避免多轮追问污染独立问答缓存
 func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens, reqTokens, replyTokens int, queryVec []float32, model, source string, allowCache bool) {
 	if strings.TrimSpace(answer) == "" {
@@ -140,7 +140,7 @@ func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens
 		}
 
 		if source == "llm" && allowCache {
-			// 若前面尚未生成向量，异步补生成并写入 FlashKV 原生向量索引
+			// 若前面尚未生成向量，异步补生成并写入 HyperKV 原生向量索引
 			vec := queryVec
 			if len(vec) == 0 && s.config.KVStore.EnableSemantic {
 				if v, err := tokenizer.GetEmbedding(question); err == nil {
@@ -161,7 +161,7 @@ func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens
 			}
 			semKey := "sem:" + uuid.New().String()
 			if err := kvstore.SaveQAWithVector(ctx, semKey, qa, vec); err != nil {
-				log.Error("写入 FlashKV 缓存与向量失败: ", err)
+				log.Error("写入 HyperKV 缓存与向量失败: ", err)
 			}
 		}
 
@@ -177,24 +177,24 @@ func (s *chatService) persistQAAsync(a *app, question, answer string, currTokens
 			CreatedAt:       time.Now().Unix(),
 		}
 		if _, err := kvstore.SaveChatRecord(ctx, rec); err != nil {
-			log.Error("写入 FlashKV 对话账本失败: ", err)
+			log.Error("写入 HyperKV 对话账本失败: ", err)
 		}
 	}()
 }
 
-// lookupCache 依次执行：L1 FlashKV 精确缓存 -> L2 本地 ONNX 向量生成 + FlashKV 原生余弦相似度检索
+// lookupCache 依次执行：L1 HyperKV 精确缓存 -> L2 本地 ONNX 向量生成 + HyperKV 原生余弦相似度检索
 func (s *chatService) lookupCache(ctx context.Context, question string) (qa *kvstore.CachedQA, isSemantic bool, sim float32, vec []float32, hit bool) {
 	if !s.config.KVStore.EnableCache {
 		return nil, false, 0, nil, false
 	}
 	// L1: O(1) 精确命中
 	if cached, ok, err := kvstore.GetExactQA(ctx, question); err != nil {
-		log.Error("查询 FlashKV 精确缓存失败: ", err)
+		log.Error("查询 HyperKV 精确缓存失败: ", err)
 	} else if ok {
 		return cached, false, 1.0, nil, true
 	}
 
-	// L2: 近似语义向量检索（本地 ONNX bge-small-zh-v1.5 + FlashKV 原生 VSEARCH）
+	// L2: 近似语义向量检索（本地 ONNX bge-small-zh-v1.5 + HyperKV 原生 VSEARCH）
 	if s.config.KVStore.EnableSemantic {
 		qvec, err := tokenizer.GetEmbedding(question)
 		if err != nil {
@@ -204,7 +204,7 @@ func (s *chatService) lookupCache(ctx context.Context, question string) (qa *kvs
 		vec = qvec
 		threshold := float32(s.config.KVStore.SemanticThreshold)
 		if cached, score, ok, err := kvstore.SearchSemanticQA(ctx, qvec, threshold); err != nil {
-			log.Error("FlashKV 向量语义检索失败: ", err)
+			log.Error("HyperKV 向量语义检索失败: ", err)
 		} else if ok {
 			return cached, true, score, vec, true
 		}

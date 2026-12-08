@@ -1323,7 +1323,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         return out_int(o, next);
     }
 
-    /* ---------- 0.6 FlashKV 原生向量命令：VSET / VSEARCH / VDEL / VSIZE ---------- */
+    /* ---------- 0.6 HyperKV 原生向量命令：VSET / VSEARCH / VDEL / VSIZE ---------- */
     if (strcasecmp(cmd, "VSET") == 0) {
         if (argc != 3) return wrong_args(o, cmd);
         if (readonly_reject(o)) return;
@@ -1440,7 +1440,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         static __thread char info[8192];
         int n = snprintf(info, sizeof(info),
             "# Server\r\n"
-            "engine_name:FlashKV\r\n"
+            "engine_name:HyperKV\r\n"
             "role:%s\r\n"
             "port:%d\r\n"
             "network_model:%s\r\n"

@@ -66,7 +66,7 @@ func main() {
 		ctx.JSON(200, gin.H{
 			"status": "Success",
 			"data": map[string]string{
-				"apiModel":   "FlashChat",
+				"apiModel":   "HyperAI",
 				"socksProxy": "",
 			},
 		})
@@ -79,7 +79,7 @@ func main() {
 		})
 	})
 	api.GET("/health", func(ctx *gin.Context) {
-		ctx.JSON(200, gin.H{"status": "ok", "product": "FlashChat", "engine": "FlashKV"})
+		ctx.JSON(200, gin.H{"status": "ok", "product": "HyperAI", "engine": "HyperKV"})
 	})
 
 	fs := http.FileServer(http.Dir("www"))
@@ -94,7 +94,7 @@ func main() {
 	srv := &http.Server{Addr: addr, Handler: entry}
 
 	go func() {
-		fmt.Printf("FlashChat Web 网关已启动: http://127.0.0.1:%d (引擎: FlashKV)\n", cnf.Http.Port)
+		fmt.Printf("HyperAI Web 网关已启动: http://127.0.0.1:%d (引擎: HyperKV)\n", cnf.Http.Port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatal("HTTP 服务异常退出: ", err)
 		}
@@ -103,7 +103,7 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
 	<-quit
-	fmt.Println("\n正在优雅关闭 FlashChat Web 网关...")
+	fmt.Println("\n正在优雅关闭 HyperAI Web 网关...")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {

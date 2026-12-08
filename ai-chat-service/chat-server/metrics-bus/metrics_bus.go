@@ -3,7 +3,7 @@ package metrics_bus
 import "github.com/prometheus/client_golang/prometheus"
 
 const (
-	NAMESPACE = "flashchat"
+	NAMESPACE = "hyperai"
 	SUBSYSTEM = "chat_service"
 )
 
@@ -24,56 +24,56 @@ func NewBusMetrics(registry *prometheus.Registry) *BusMetrics {
 			Namespace:   NAMESPACE,
 			Subsystem:   SUBSYSTEM,
 			Name:        "questions_total",
-			ConstLabels: map[string]string{"app": "flashchat"},
-			Help:        "成功完成问答并落盘 FlashKV 的总问题数",
+			ConstLabels: map[string]string{"app": "hyperai"},
+			Help:        "成功完成问答并落盘 HyperKV 的总问题数",
 		}),
 		KVStoreCacheHitsTotalCounter: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace:   NAMESPACE,
 			Subsystem:   SUBSYSTEM,
 			Name:        "exact_cache_hits_total",
-			ConstLabels: map[string]string{"app": "flashchat"},
-			Help:        "命中自研 FlashKV 精确问答缓存的次数",
+			ConstLabels: map[string]string{"app": "hyperai"},
+			Help:        "命中自研 HyperKV 精确问答缓存的次数",
 		}),
 		SemanticCacheHitsTotalCounter: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace:   NAMESPACE,
 			Subsystem:   SUBSYSTEM,
 			Name:        "semantic_cache_hits_total",
-			ConstLabels: map[string]string{"app": "flashchat"},
-			Help:        "命中自研 FlashKV 近似语义向量缓存的次数",
+			ConstLabels: map[string]string{"app": "hyperai"},
+			Help:        "命中自研 HyperKV 近似语义向量缓存的次数",
 		}),
 		TokensConsumedTotalCounter: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace:   NAMESPACE,
 			Subsystem:   SUBSYSTEM,
 			Name:        "tokens_consumed_total",
-			ConstLabels: map[string]string{"app": "flashchat"},
+			ConstLabels: map[string]string{"app": "hyperai"},
 			Help:        "公有大模型累计消耗 Token 数",
 		}),
 		TokensSavedTotalCounter: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace:   NAMESPACE,
 			Subsystem:   SUBSYSTEM,
 			Name:        "tokens_saved_total",
-			ConstLabels: map[string]string{"app": "flashchat"},
-			Help:        "FlashKV 精确与语义缓存累计节省 Token 数",
+			ConstLabels: map[string]string{"app": "hyperai"},
+			Help:        "HyperKV 精确与语义缓存累计节省 Token 数",
 		}),
 		KeywordsQuestionsTotalCounter: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace:   NAMESPACE,
 			Subsystem:   SUBSYSTEM,
 			Name:        "keywords_questions_total",
-			ConstLabels: map[string]string{"app": "flashchat"},
+			ConstLabels: map[string]string{"app": "hyperai"},
 			Help:        "命中技术关键词的问题总数",
 		}),
 		SensitiveQuestionsTotalCounter: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace:   NAMESPACE,
 			Subsystem:   SUBSYSTEM,
 			Name:        "sensitive_questions_total",
-			ConstLabels: map[string]string{"app": "flashchat"},
+			ConstLabels: map[string]string{"app": "hyperai"},
 			Help:        "触发敏感词拦截的问题总数",
 		}),
 		ErrQuestionsTotalCounter: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace:   NAMESPACE,
 			Subsystem:   SUBSYSTEM,
 			Name:        "err_questions_total",
-			ConstLabels: map[string]string{"app": "flashchat"},
+			ConstLabels: map[string]string{"app": "hyperai"},
 			Help:        "问答过程中发生异常的总次数",
 		}),
 	}

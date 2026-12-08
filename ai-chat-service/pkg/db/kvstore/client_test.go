@@ -13,8 +13,8 @@ import (
 	"testing"
 )
 
-// 启动进程内微型 FlashKV RESP2 Mock 服务端，验证 PING/GET/SET/SETEX/INCRBY/VSET/VSEARCH/VSIZE
-func startMockFlashKVServer(t *testing.T) (string, func()) {
+// 启动进程内微型 HyperKV RESP2 Mock 服务端，验证 PING/GET/SET/SETEX/INCRBY/VSET/VSEARCH/VSIZE
+func startMockHyperKVServer(t *testing.T) (string, func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -148,8 +148,8 @@ func startMockFlashKVServer(t *testing.T) (string, func()) {
 	return ln.Addr().String(), func() { _ = ln.Close() }
 }
 
-func TestFlashKVRESP2RoundTrip(t *testing.T) {
-	addr, stop := startMockFlashKVServer(t)
+func TestHyperKVRESP2RoundTrip(t *testing.T) {
+	addr, stop := startMockHyperKVServer(t)
 	defer stop()
 
 	client, err := Dial(addr)

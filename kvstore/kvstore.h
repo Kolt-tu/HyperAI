@@ -198,7 +198,7 @@ void  kvs_skiptable_destroy(kvs_skiptable_t *sl);
 int   kvs_skiptable_exist(kvs_skiptable_t *sl, const char *key);
 #endif
 
-/* ---------------- 5. FlashKV 原生向量检索引擎（余弦相似度 Top-K） ---------------- */
+/* ---------------- 5. HyperKV 原生向量检索引擎（余弦相似度 Top-K） ---------------- */
 typedef struct {
     const char *key;
     float       score;

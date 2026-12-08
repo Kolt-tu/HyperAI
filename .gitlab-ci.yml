@@ -1,5 +1,5 @@
 # ==============================================================================
-# FlashChat · Powered by FlashKV —— GitLab CI/CD 自动化流水线
+# HyperAI · Powered by HyperKV —— GitLab CI/CD 自动化流水线
 # ==============================================================================
 
 stages:
@@ -139,7 +139,7 @@ deploy_prod:
     - ssh-keyscan -H "$PROD_SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
     - |
       PROD_TAG="${CI_COMMIT_TAG:-prod-${CI_COMMIT_SHORT_SHA}}"
-      echo ">>> 开始发布 FlashChat 生产版本: ${PROD_TAG} -> ${PROD_SSH_HOST}"
+      echo ">>> 开始发布 HyperAI 生产版本: ${PROD_TAG} -> ${PROD_SSH_HOST}"
       {
         printf 'APP_ENV=prod\n'
         printf 'LOG_LEVEL=%s\n' "${LOG_LEVEL:-info}"
@@ -155,7 +155,7 @@ deploy_prod:
         printf 'KVSTORE_ENABLE_SEMANTIC=%s\n' "${KVSTORE_ENABLE_SEMANTIC:-true}"
         printf 'SEMANTIC_THRESHOLD=%s\n' "${SEMANTIC_THRESHOLD:-0.85}"
       } | ssh -i ~/.ssh/id_deploy "${PROD_SSH_USER:-root}@${PROD_SSH_HOST}" \
-        "umask 077 && TMP_ENV=\$(mktemp /tmp/flashchat-prod-env.XXXXXX) && trap 'rm -f \"\$TMP_ENV\"' EXIT && cat > \"\$TMP_ENV\" && if [ ! -d '${PROD_APP_DIR}/.git' ]; then git clone git@gitlab.0voice.com:tulongqing/aichat.git '${PROD_APP_DIR}'; fi && cd '${PROD_APP_DIR}' && git remote set-url origin git@gitlab.0voice.com:tulongqing/aichat.git && git fetch origin --tags && git checkout -f '${CI_COMMIT_SHA}' && IMAGE_TAG='${PROD_TAG}' STACK_NAME='${PROD_STACK_NAME}' ENV_FILE=\"\$TMP_ENV\" bash scripts/deploy-prod.sh"
+        "umask 077 && TMP_ENV=\$(mktemp /tmp/hyperai-prod-env.XXXXXX) && trap 'rm -f \"\$TMP_ENV\"' EXIT && cat > \"\$TMP_ENV\" && if [ ! -d '${PROD_APP_DIR}/.git' ]; then git clone git@gitlab.0voice.com:tulongqing/aichat.git '${PROD_APP_DIR}'; fi && cd '${PROD_APP_DIR}' && git remote set-url origin git@gitlab.0voice.com:tulongqing/aichat.git && git fetch origin --tags && git checkout -f '${CI_COMMIT_SHA}' && IMAGE_TAG='${PROD_TAG}' STACK_NAME='${PROD_STACK_NAME}' ENV_FILE=\"\$TMP_ENV\" bash scripts/deploy-prod.sh"
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_TAG =~ /^v/'

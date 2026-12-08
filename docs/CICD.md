@@ -1,6 +1,6 @@
-# FlashChat · CI/CD 持续集成与双环境（Dev / Prod）部署指南
+# HyperAI · CI/CD 持续集成与双环境（Dev / Prod）部署指南
 
-本项目采用 **「本地 WSL 开发环境（Dev）+ 阿里云 ECS 生产环境（Prod）+ GitLab CI/CD 自动化流水线」**，所有数据统一存储于自研 **`FlashKV`**（零 MySQL / 零 Redis / 零外部云向量库），敏感配置零明文入库。
+本项目采用 **「本地 WSL 开发环境（Dev）+ 阿里云 ECS 生产环境（Prod）+ GitLab CI/CD 自动化流水线」**，所有数据统一存储于自研 **`HyperKV`**（零 MySQL / 零 Redis / 零外部云向量库），敏感配置零明文入库。
 
 ---
 
@@ -11,7 +11,7 @@
 | **运行位置** | 本地 WSL / 开发机 | 阿里云 ECS（`47.94.45.204`） |
 | **编排文件** | `ai-chat-stack/compose.dev.yaml`（Docker Compose） | `ai-chat-stack/compose.prod.yaml`（Docker Swarm） |
 | **对外端口** | `17080`（`http://127.0.0.1:17080`） | `7080`（`http://47.94.45.204:7080`） |
-| **存储引擎** | 自研 `FlashKV`（独立 `kvstore_dev_data` 卷） | 自研 `FlashKV`（独立 `kvstore_data` 卷） |
+| **存储引擎** | 自研 `HyperKV`（独立 `kvstore_dev_data` 卷） | 自研 `HyperKV`（独立 `kvstore_data` 卷） |
 | **大模型** | 内置 `mock-openai-api:8083`（零 API 费用） | 公有大模型（默认 `gpt-5.6-luna`） |
 
 ---

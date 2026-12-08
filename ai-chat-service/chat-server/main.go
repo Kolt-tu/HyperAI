@@ -34,7 +34,7 @@ func main() {
 	log.SetOutput(log.GetRotateWriter(cnf.Log.LogPath))
 	log.SetPrintCaller(true)
 
-	// 纯自研单引擎架构：FlashKV 统一承接精确缓存、原生语义向量检索、多轮上下文、对话账本与 Token 统计（零 MySQL / 零 Redis / 零外部向量库）
+	// 纯自研单引擎架构：HyperKV 统一承接精确缓存、原生语义向量检索、多轮上下文、对话账本与 Token 统计（零 MySQL / 零 Redis / 零外部向量库）
 	kvstore.InitKVStore(cnf)
 
 	registry := prometheus.NewRegistry()
@@ -58,7 +58,7 @@ func main() {
 			}
 			_ = json.NewEncoder(w).Encode(snap)
 		})
-		fmt.Println("FlashChat 监控与统计服务已启动: http://0.0.0.0:8080/metrics & /stats")
+		fmt.Println("HyperAI 监控与统计服务已启动: http://0.0.0.0:8080/metrics & /stats")
 		if err := http.ListenAndServe(":8080", mux); err != nil {
 			log.Error("metrics server error: ", err)
 		}
@@ -76,7 +76,7 @@ func main() {
 	proto.RegisterChatServer(s, server.NewChatService(cnf, busMetrics))
 	grpc_health_v1.RegisterHealthServer(s, health.NewServer())
 
-	fmt.Printf("FlashChat 核心对话引擎已启动: %s (模型: %s, FlashKV 精确缓存: %v, FlashKV 语义检索: %v 阈值=%.2f)\n",
+	fmt.Printf("HyperAI 核心对话引擎已启动: %s (模型: %s, HyperKV 精确缓存: %v, HyperKV 语义检索: %v 阈值=%.2f)\n",
 		addr, cnf.Chat.Model, cnf.KVStore.EnableCache, cnf.KVStore.EnableSemantic, cnf.KVStore.SemanticThreshold)
 	if err = s.Serve(lis); err != nil {
 		log.Fatal(err)

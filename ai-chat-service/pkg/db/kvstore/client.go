@@ -13,25 +13,25 @@ import (
 	"time"
 )
 
-// ErrNil 表示自研 FlashKV 中不存在对应 Key（对应 RESP2 空响应 $-1\r\n）
-var ErrNil = errors.New("flashkv: nil")
+// ErrNil 表示自研 HyperKV 中不存在对应 Key（对应 RESP2 空响应 $-1\r\n）
+var ErrNil = errors.New("hyperkv: nil")
 
 const defaultOpTimeout = 5 * time.Second
 
-// VectorMatch 表示 FlashKV 原生 VSEARCH 返回的单条相似向量结果
+// VectorMatch 表示 HyperKV 原生 VSEARCH 返回的单条相似向量结果
 type VectorMatch struct {
 	Key   string
 	Score float32
 }
 
-// Client 是面向自研 C 语言 FlashKV 的零第三方依赖纯标准库 RESP2 长连接客户端
+// Client 是面向自研 C 语言 HyperKV 的零第三方依赖纯标准库 RESP2 长连接客户端
 type Client struct {
 	addr string
 	conn net.Conn
 	r    *bufio.Reader
 }
 
-// Dial 建立到自研 FlashKV 的 TCP 长连接
+// Dial 建立到自研 HyperKV 的 TCP 长连接
 func Dial(addr string) (*Client, error) {
 	conn, err := net.DialTimeout("tcp", addr, defaultOpTimeout)
 	if err != nil {
@@ -66,7 +66,7 @@ func (c *Client) applyDeadline(ctx context.Context) {
 
 func (c *Client) writeCmd(ctx context.Context, args ...string) error {
 	if c == nil || c.conn == nil {
-		return errors.New("flashkv: connection closed")
+		return errors.New("hyperkv: connection closed")
 	}
 	c.applyDeadline(ctx)
 
@@ -98,7 +98,7 @@ func (c *Client) readScalarReply() (string, error) {
 		return "", err
 	}
 	if len(line) < 3 || !strings.HasSuffix(line, "\r\n") {
-		return "", fmt.Errorf("flashkv: invalid RESP line: %q", line)
+		return "", fmt.Errorf("hyperkv: invalid RESP line: %q", line)
 	}
 	prefix := line[0]
 	payload := line[1 : len(line)-2]
@@ -107,13 +107,13 @@ func (c *Client) readScalarReply() (string, error) {
 	case '+':
 		return payload, nil
 	case '-':
-		return "", errors.New("flashkv: " + payload)
+		return "", errors.New("hyperkv: " + payload)
 	case ':':
 		return payload, nil
 	case '$':
 		n, err := strconv.Atoi(payload)
 		if err != nil {
-			return "", fmt.Errorf("flashkv: invalid bulk length %q: %w", payload, err)
+			return "", fmt.Errorf("hyperkv: invalid bulk length %q: %w", payload, err)
 		}
 		if n < 0 {
 			return "", ErrNil
@@ -124,7 +124,7 @@ func (c *Client) readScalarReply() (string, error) {
 		}
 		return string(data[:n]), nil
 	default:
-		return "", fmt.Errorf("flashkv: unsupported RESP prefix %q", prefix)
+		return "", fmt.Errorf("hyperkv: unsupported RESP prefix %q", prefix)
 	}
 }
 
@@ -137,19 +137,19 @@ func (c *Client) doArray(ctx context.Context, args ...string) ([]string, error) 
 		return nil, err
 	}
 	if len(line) < 3 || !strings.HasSuffix(line, "\r\n") {
-		return nil, fmt.Errorf("flashkv: invalid RESP array line: %q", line)
+		return nil, fmt.Errorf("hyperkv: invalid RESP array line: %q", line)
 	}
 	prefix := line[0]
 	payload := line[1 : len(line)-2]
 	if prefix == '-' {
-		return nil, errors.New("flashkv: " + payload)
+		return nil, errors.New("hyperkv: " + payload)
 	}
 	if prefix != '*' {
-		return nil, fmt.Errorf("flashkv: expected array reply, got %q", prefix)
+		return nil, fmt.Errorf("hyperkv: expected array reply, got %q", prefix)
 	}
 	count, err := strconv.Atoi(payload)
 	if err != nil {
-		return nil, fmt.Errorf("flashkv: invalid array count %q: %w", payload, err)
+		return nil, fmt.Errorf("hyperkv: invalid array count %q: %w", payload, err)
 	}
 	if count <= 0 {
 		return nil, nil
@@ -207,16 +207,16 @@ func encodeVectorCSV(vec []float32) string {
 	return b.String()
 }
 
-// VSet 将语义向量写入 FlashKV 原生向量索引（自动持久化到 journal.aof）
+// VSet 将语义向量写入 HyperKV 原生向量索引（自动持久化到 journal.aof）
 func (c *Client) VSet(ctx context.Context, key string, vec []float32) error {
 	if len(vec) == 0 {
-		return errors.New("flashkv: empty vector")
+		return errors.New("hyperkv: empty vector")
 	}
 	_, err := c.do(ctx, "VSET", key, encodeVectorCSV(vec))
 	return err
 }
 
-// VSearch 调用 FlashKV 原生 C 余弦相似度检索引擎返回 Top-K 近似语义命中
+// VSearch 调用 HyperKV 原生 C 余弦相似度检索引擎返回 Top-K 近似语义命中
 func (c *Client) VSearch(ctx context.Context, topK int, minScore float32, vec []float32) ([]VectorMatch, error) {
 	if len(vec) == 0 {
 		return nil, nil

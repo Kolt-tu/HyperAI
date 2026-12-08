@@ -24,7 +24,7 @@ const (
 	keyRecordSeq       = "rec:seq"
 )
 
-// CachedQA 统一存储在 FlashKV 中的结构化问答缓存条目（含 Token 元数据用于统计节省量）
+// CachedQA 统一存储在 HyperKV 中的结构化问答缓存条目（含 Token 元数据用于统计节省量）
 type CachedQA struct {
 	Question         string `json:"q"`
 	Answer           string `json:"a"`
@@ -35,7 +35,7 @@ type CachedQA struct {
 	CreatedAt        int64  `json:"ts"`
 }
 
-// ChatRecord 全量对话账本记录（直接持久化到 FlashKV，彻底取代 MySQL）
+// ChatRecord 全量对话账本记录（直接持久化到 HyperKV，彻底取代 MySQL）
 type ChatRecord struct {
 	ID              int64    `json:"id"`
 	UserMsg         string   `json:"user_msg"`
@@ -49,7 +49,7 @@ type ChatRecord struct {
 	CreatedAt       int64    `json:"created_at"`
 }
 
-// StatsSnapshot FlashChat + FlashKV 实时统计快照
+// StatsSnapshot HyperAI + HyperKV 实时统计快照
 type StatsSnapshot struct {
 	Product        string  `json:"product"`
 	Engine         string  `json:"engine"`
@@ -64,7 +64,7 @@ type StatsSnapshot struct {
 	VectorCount    int64   `json:"vector_count"`
 }
 
-// KVStorePool 基于 sync.Pool 复用面向自研 C 语言 FlashKV 的零依赖 RESP2 长连接池
+// KVStorePool 基于 sync.Pool 复用面向自研 C 语言 HyperKV 的零依赖 RESP2 长连接池
 type KVStorePool interface {
 	Get() *Client
 	Put(client *Client)
@@ -106,7 +106,7 @@ func (p *kvstorePool) Put(client *Client) {
 
 var pool KVStorePool
 
-// InitKVStore 初始化自研 FlashKV 连接池（内置启动重试，彻底零 Redis / MySQL / 外部向量库依赖）
+// InitKVStore 初始化自研 HyperKV 连接池（内置启动重试，彻底零 Redis / MySQL / 外部向量库依赖）
 func InitKVStore(cnf *config.Config) {
 	if cnf.KVStore.Host == "" || cnf.KVStore.Port == 0 {
 		panic("kvstore.host 与 kvstore.port 不能为空")
@@ -136,7 +136,7 @@ func InitKVStore(cnf *config.Config) {
 		}
 		time.Sleep(1 * time.Second)
 	}
-	panic(fmt.Errorf("FlashKV connect failed after retries (%s): %w", addr, lastErr))
+	panic(fmt.Errorf("HyperKV connect failed after retries (%s): %w", addr, lastErr))
 }
 
 func GetPool() KVStorePool {
@@ -173,14 +173,14 @@ func decodeCachedQA(raw string) *CachedQA {
 	return &CachedQA{Answer: raw}
 }
 
-// GetExactQA 精确查询 FlashKV 问答缓存
+// GetExactQA 精确查询 HyperKV 问答缓存
 func GetExactQA(ctx context.Context, question string) (*CachedQA, bool, error) {
 	if pool == nil {
 		return nil, false, nil
 	}
 	c := pool.Get()
 	if c == nil {
-		return nil, false, fmt.Errorf("flashkv: failed to dial")
+		return nil, false, fmt.Errorf("hyperkv: failed to dial")
 	}
 	defer pool.Put(c)
 	val, err := c.Get(ctx, BuildKey(question))
@@ -196,14 +196,14 @@ func GetExactQA(ctx context.Context, question string) (*CachedQA, bool, error) {
 	return decodeCachedQA(val), true, nil
 }
 
-// SearchSemanticQA 调用 FlashKV 原生 VSEARCH 余弦相似度检索近似语义缓存
+// SearchSemanticQA 调用 HyperKV 原生 VSEARCH 余弦相似度检索近似语义缓存
 func SearchSemanticQA(ctx context.Context, vec []float32, threshold float32) (*CachedQA, float32, bool, error) {
 	if pool == nil || len(vec) == 0 {
 		return nil, 0, false, nil
 	}
 	c := pool.Get()
 	if c == nil {
-		return nil, 0, false, fmt.Errorf("flashkv: failed to dial")
+		return nil, 0, false, fmt.Errorf("hyperkv: failed to dial")
 	}
 	defer pool.Put(c)
 
@@ -219,14 +219,14 @@ func SearchSemanticQA(ctx context.Context, vec []float32, threshold float32) (*C
 	return decodeCachedQA(raw), best.Score, true, nil
 }
 
-// SaveQAWithVector 将精确问答缓存与语义向量原子写入 FlashKV（持久化进 journal.aof）
+// SaveQAWithVector 将精确问答缓存与语义向量原子写入 HyperKV（持久化进 journal.aof）
 func SaveQAWithVector(ctx context.Context, semKey string, qa *CachedQA, vec []float32) error {
 	if pool == nil || qa == nil || strings.TrimSpace(qa.Answer) == "" {
 		return nil
 	}
 	c := pool.Get()
 	if c == nil {
-		return fmt.Errorf("flashkv: failed to dial")
+		return fmt.Errorf("hyperkv: failed to dial")
 	}
 	defer pool.Put(c)
 
@@ -249,14 +249,14 @@ func SaveQAWithVector(ctx context.Context, semKey string, qa *CachedQA, vec []fl
 	return nil
 }
 
-// SaveChatRecord 将完整对话记录写入 FlashKV（完全取代 MySQL chat_records 表）
+// SaveChatRecord 将完整对话记录写入 HyperKV（完全取代 MySQL chat_records 表）
 func SaveChatRecord(ctx context.Context, rec *ChatRecord) (int64, error) {
 	if pool == nil || rec == nil {
 		return 0, nil
 	}
 	c := pool.Get()
 	if c == nil {
-		return 0, fmt.Errorf("flashkv: failed to dial")
+		return 0, fmt.Errorf("hyperkv: failed to dial")
 	}
 	defer pool.Put(c)
 
@@ -324,18 +324,18 @@ func getInt64Key(ctx context.Context, c *Client, key string) int64 {
 	return n
 }
 
-// GetStats 从 FlashKV 读取实时累计 Token 消耗、节省与缓存命中统计
+// GetStats 从 HyperKV 读取实时累计 Token 消耗、节省与缓存命中统计
 func GetStats(ctx context.Context) (*StatsSnapshot, error) {
 	snap := &StatsSnapshot{
-		Product: "FlashChat",
-		Engine:  "FlashKV",
+		Product: "HyperAI",
+		Engine:  "HyperKV",
 	}
 	if pool == nil {
 		return snap, nil
 	}
 	c := pool.Get()
 	if c == nil {
-		return snap, fmt.Errorf("flashkv: failed to dial")
+		return snap, fmt.Errorf("hyperkv: failed to dial")
 	}
 	defer pool.Put(c)
 
