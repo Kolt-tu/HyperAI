@@ -54,6 +54,28 @@ services:
         parallelism: 1
         order: start-first
 
+  embedding:
+    image: localhost/aichat/embedding:${EMBEDDING_TAG:-1.0.0}
+    networks:
+      - ai-chat-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3003/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
   sensitive:
     image: localhost/aichat/keywords-filter:${FILTER_TAG:-1.0.0}
     networks:

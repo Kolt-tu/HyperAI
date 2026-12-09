@@ -7,6 +7,7 @@ import (
 	"ai-chat-service/pkg/db/kvstore"
 	"ai-chat-service/pkg/log"
 	"ai-chat-service/proto"
+	"ai-chat-service/services/embedding"
 	"ai-chat-service/services/tokenizer"
 	"context"
 	"encoding/json"
@@ -148,7 +149,7 @@ func (s *chatService) persistQAAsync(a *app, question, cacheQuery, answer string
 			// 若前面尚未生成向量，异步补生成并写入 HyperKV 原生向量索引（统一小写规范化提升召回率）
 			vec := queryVec
 			if len(vec) == 0 && s.config.KVStore.EnableSemantic {
-				if v, err := tokenizer.GetEmbedding(kvstore.NormalizeQuestion(cacheQuery)); err == nil {
+				if v, err := embedding.GetEmbedding(kvstore.NormalizeQuestion(cacheQuery)); err == nil {
 					vec = v
 				} else {
 					log.Error("异步生成语义向量失败: ", err)
@@ -223,7 +224,7 @@ func (s *chatService) lookupCache(ctx context.Context, cacheQuery string) (qa *k
 	// L2: 近似语义向量检索（本地 ONNX bge-small-zh-v1.5 + HyperKV 原生 VSEARCH）
 	// 若 HyperKV 中尚无任何向量（例如刚 FLUSHALL 冷启动），短路跳过同步向量推理，交由回答后的异步落盘补齐
 	if s.config.KVStore.EnableSemantic && kvstore.GetVectorCount(ctx) != 0 {
-		qvec, err := tokenizer.GetEmbedding(kvstore.NormalizeQuestion(cacheQuery))
+		qvec, err := embedding.GetEmbedding(kvstore.NormalizeQuestion(cacheQuery))
 		if err != nil {
 			log.Error("生成查询向量失败: ", err)
 			return nil, false, 0, nil, false

@@ -35,3 +35,5 @@ dependOn:
     accessToken: "REPLACE_WITH_INTERNAL_TOKEN"
   tokenizer:
     address: "http://tokenizer:3002"
+  embedding:
+    address: "http://embedding:3003"

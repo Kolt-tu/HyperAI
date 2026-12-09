@@ -37,3 +37,5 @@ dependOn:
     accessToken: "${FILTER_TOKEN}"
   tokenizer:
     address: "http://tokenizer:3002"
+  embedding:
+    address: "http://embedding:3003"

@@ -37,6 +37,19 @@ services:
     networks:
       - hyperai-dev-net
 
+  embedding:
+    image: localhost/aichat/embedding:${IMAGE_TAG:-dev}
+    build:
+      context: ../embedding
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3003/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 8
+      start_period: 10s
+    networks:
+      - hyperai-dev-net
+
   mock-openai-api:
     image: localhost/aichat/mock-openai-api:${IMAGE_TAG:-dev}
     build:
@@ -97,6 +110,8 @@ services:
       kvstore:
         condition: service_healthy
       tokenizer:
+        condition: service_healthy
+      embedding:
         condition: service_healthy
       sensitive:
         condition: service_healthy

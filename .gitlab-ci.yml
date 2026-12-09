@@ -38,11 +38,11 @@ lint_go:
     - if: '$CI_COMMIT_BRANCH'
     - if: '$CI_COMMIT_TAG'
 
-lint_python_tokenizer:
+lint_python_services:
   stage: lint
   image: python:3.11-slim
   script:
-    - python3 -m py_compile tokenizer/tokenizer.py
+    - python3 -m py_compile tokenizer/tokenizer.py embedding/canonicalizer.py embedding/embedding.py
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
@@ -78,6 +78,7 @@ test_config_templates:
   stage: test
   image: python:3.11-slim
   script:
+    - python3 -m unittest -v embedding/test_canonicalize.py
     - bash scripts/render-config.sh dev ai-chat-stack/.env.dev.example
     - |
       CHAT_SERVICE_TOKEN="ci-test-svc-token" \
@@ -176,7 +177,7 @@ rollback_prod:
     - ssh-keyscan -H "$PROD_SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
     - |
       ssh -i ~/.ssh/id_deploy "${PROD_SSH_USER:-root}@${PROD_SSH_HOST}" \
-        "for svc in ai-chat-backend ai-chat-service sensitive keywords tokenizer; do docker service rollback ${PROD_STACK_NAME}_\$svc || true; done && docker stack services ${PROD_STACK_NAME}"
+        "for svc in ai-chat-backend ai-chat-service sensitive keywords tokenizer embedding; do docker service rollback ${PROD_STACK_NAME}_\$svc || true; done && docker stack services ${PROD_STACK_NAME}"
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_TAG =~ /^v/'

@@ -1,5 +1,2 @@
 flask>=3.0.0
 tiktoken>=0.7.0
-numpy>=1.26.0
-onnxruntime>=1.18.0
-tokenizers>=0.19.0

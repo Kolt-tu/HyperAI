@@ -61,13 +61,14 @@ source "$STACK_DIR/configs/prod/.config_hashes.env"
 
 KVSTORE_TAG="$(service_tag kvstore)"
 TOKENIZER_TAG="$(service_tag tokenizer)"
+EMBEDDING_TAG="$(service_tag embedding)"
 FILTER_TAG="$(service_tag keywords-filter)"
 SERVICE_TAG="$(service_tag ai-chat-service)"
 BACKEND_TAG="$(service_tag ai-chat-backend)"
 
 export IMAGE_TAG CONFIG_HASH PROD_PUBLISH_PORT KVSTORE_PUBLISH_PORT
 export KVSTORE_CONF_HASH SENSITIVE_CONF_HASH KEYWORDS_CONF_HASH SERVICE_CONF_HASH BACKEND_CONF_HASH
-export KVSTORE_TAG TOKENIZER_TAG FILTER_TAG SERVICE_TAG BACKEND_TAG
+export KVSTORE_TAG TOKENIZER_TAG EMBEDDING_TAG FILTER_TAG SERVICE_TAG BACKEND_TAG
 
 if [[ "$SKIP_BUILD" != "true" ]]; then
   echo ">>> [2/5] 增量构建变更的微服务镜像（未变更服务自动跳过）..."
@@ -85,6 +86,7 @@ if [[ "$SKIP_BUILD" != "true" ]]; then
 
   build_if_needed kvstore           "$KVSTORE_TAG"
   build_if_needed tokenizer         "$TOKENIZER_TAG"
+  build_if_needed embedding         "$EMBEDDING_TAG"
   build_if_needed keywords-filter   "$FILTER_TAG"
   build_if_needed ai-chat-service   "$SERVICE_TAG"
   build_if_needed ai-chat-backend   "$BACKEND_TAG"
@@ -93,23 +95,23 @@ else
 fi
 
 echo ">>> [3/5] 执行 Docker Swarm 增量滚动部署 (STACK=${STACK_NAME}) ..."
-echo "    镜像版本: kvstore=${KVSTORE_TAG}, tokenizer=${TOKENIZER_TAG}, filter=${FILTER_TAG}, service=${SERVICE_TAG}, backend=${BACKEND_TAG}"
+echo "    镜像版本: kvstore=${KVSTORE_TAG}, tokenizer=${TOKENIZER_TAG}, embedding=${EMBEDDING_TAG}, filter=${FILTER_TAG}, service=${SERVICE_TAG}, backend=${BACKEND_TAG}"
 cd "$STACK_DIR"
 docker stack deploy --resolve-image=never -c compose.prod.yaml "$STACK_NAME"
 
-echo ">>> [4/5] 等待 6 个生产微服务全部就绪并验收网关健康检查 ..."
+echo ">>> [4/5] 等待 7 个生产微服务全部就绪并验收网关健康检查 ..."
 READY=0
 for i in $(seq 1 30); do
   READY="$(docker stack services "$STACK_NAME" --format '{{.Replicas}}' | grep -c '^1/1$' || true)"
-  if [[ "$READY" -eq 6 ]] && curl -fsS "http://127.0.0.1:${PROD_PUBLISH_PORT}/api/health" >/dev/null 2>&1; then
+  if [[ "$READY" -eq 7 ]] && curl -fsS "http://127.0.0.1:${PROD_PUBLISH_PORT}/api/health" >/dev/null 2>&1; then
     break
   fi
   sleep 2
 done
 
 docker stack services "$STACK_NAME"
-if [[ "$READY" -ne 6 ]] || ! curl -fsS "http://127.0.0.1:${PROD_PUBLISH_PORT}/api/health" >/dev/null 2>&1; then
-  echo "错误: 生产部署健康验收未通过（就绪服务数: ${READY}/6）！" >&2
+if [[ "$READY" -ne 7 ]] || ! curl -fsS "http://127.0.0.1:${PROD_PUBLISH_PORT}/api/health" >/dev/null 2>&1; then
+  echo "错误: 生产部署健康验收未通过（就绪服务数: ${READY}/7）！" >&2
   exit 1
 fi
 

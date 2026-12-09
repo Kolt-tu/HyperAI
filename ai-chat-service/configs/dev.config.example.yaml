@@ -37,6 +37,8 @@ dependOn:
     accessToken: "aichat-local-dev-token-2026"
   tokenizer:
     address: "http://127.0.0.1:3002"
+  embedding:
+    address: "http://127.0.0.1:3003"
 vectorDB:
   url: ""
   token: ""

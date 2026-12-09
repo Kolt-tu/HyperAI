@@ -54,6 +54,9 @@ type Config struct {
 		Tokenizer struct {
 			Address string
 		}
+		Embedding struct {
+			Address string
+		}
 	}
 }
 
