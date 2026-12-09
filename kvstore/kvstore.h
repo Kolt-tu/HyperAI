@@ -210,5 +210,6 @@ size_t kvs_vector_count(void);
 int    kvs_vector_upsert(const char *key, const char *csv);
 int    kvs_vector_del(const char *key);
 int    kvs_vector_search(const char *csv, int topk, float min_score, kvs_vec_match_t *out, int max_out);
+void   kvs_vector_foreach(kvs_visit_fn fn, void *arg);
 
 #endif /* __KV_STORE_H__ */

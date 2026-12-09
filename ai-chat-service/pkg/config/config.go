@@ -57,6 +57,9 @@ type Config struct {
 		Embedding struct {
 			Address string
 		}
+		HyperKVAPI struct {
+			Address string
+		} `mapstructure:"hyperkvApi"`
 	}
 }
 

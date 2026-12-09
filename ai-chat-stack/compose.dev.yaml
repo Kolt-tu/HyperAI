@@ -24,6 +24,23 @@ services:
     networks:
       - hyperai-dev-net
 
+  kvstore-slave:
+    image: localhost/aichat/kvstore:${IMAGE_TAG:-dev}
+    build:
+      context: ../kvstore
+    volumes:
+      - ./configs/dev/kvstore-slave.conf:/app/kvstore.conf:ro
+    depends_on:
+      kvstore:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2000 || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks:
+      - hyperai-dev-net
+
   tokenizer:
     image: localhost/aichat/tokenizer:${IMAGE_TAG:-dev}
     build:
@@ -47,6 +64,34 @@ services:
       timeout: 3s
       retries: 8
       start_period: 10s
+    networks:
+      - hyperai-dev-net
+
+  hyperkv-api:
+    image: localhost/aichat/hyperkv-api:${IMAGE_TAG:-dev}
+    build:
+      context: ../hyperkv-api
+    environment:
+      LISTEN_ADDR: ":8090"
+      MASTER_ADDR: "kvstore:2000"
+      SLAVE_ADDR: "kvstore-slave:2000"
+      EMBEDDING_URL: "http://embedding:3003"
+      TOKENIZER_URL: "http://tokenizer:3002"
+      SEMANTIC_THRESHOLD: "${SEMANTIC_THRESHOLD:-0.85}"
+    depends_on:
+      kvstore:
+        condition: service_healthy
+      kvstore-slave:
+        condition: service_healthy
+      tokenizer:
+        condition: service_healthy
+      embedding:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/health"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
     networks:
       - hyperai-dev-net
 
@@ -107,11 +152,7 @@ services:
     volumes:
       - ./configs/dev/ai-chat-service.yaml:/app/config.yaml:ro
     depends_on:
-      kvstore:
-        condition: service_healthy
-      tokenizer:
-        condition: service_healthy
-      embedding:
+      hyperkv-api:
         condition: service_healthy
       sensitive:
         condition: service_healthy

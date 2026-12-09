@@ -15,8 +15,8 @@ shift || true
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-PROD_SERVICES=(kvstore tokenizer embedding keywords-filter ai-chat-service ai-chat-backend)
-DEV_SERVICES=(kvstore tokenizer embedding keywords-filter ai-chat-service ai-chat-backend mock-openai-api)
+PROD_SERVICES=(kvstore tokenizer embedding hyperkv-api keywords-filter ai-chat-service ai-chat-backend)
+DEV_SERVICES=(kvstore tokenizer embedding hyperkv-api keywords-filter ai-chat-service ai-chat-backend mock-openai-api)
 
 if [[ $# -eq 0 ]]; then
   TARGETS=("${PROD_SERVICES[@]}")
@@ -34,7 +34,7 @@ IDX=0
 for svc in "${TARGETS[@]}"; do
   IDX=$((IDX + 1))
   case "$svc" in
-    kvstore|tokenizer|embedding|keywords-filter|ai-chat-service|ai-chat-backend|mock-openai-api)
+    kvstore|tokenizer|embedding|hyperkv-api|keywords-filter|ai-chat-service|ai-chat-backend|mock-openai-api)
       IMG="localhost/aichat/${svc}:${TAG}"
       if [[ "$SKIP_EXISTING" == "true" ]] && docker image inspect "$IMG" >/dev/null 2>&1; then
         echo ">>> [$IDX/$TOTAL] 跳过已存在镜像 ${IMG}（代码未变更）"

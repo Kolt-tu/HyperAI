@@ -6,9 +6,9 @@ import (
 	"ai-chat-service/chat-server/server"
 	"ai-chat-service/interceptor"
 	"ai-chat-service/pkg/config"
-	"ai-chat-service/pkg/db/kvstore"
 	"ai-chat-service/pkg/log"
 	"ai-chat-service/proto"
+	"ai-chat-service/services/hyperkvapi"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -34,8 +34,8 @@ func main() {
 	log.SetOutput(log.GetRotateWriter(cnf.Log.LogPath))
 	log.SetPrintCaller(true)
 
-	// 纯自研单引擎架构：HyperKV 统一承接精确缓存、原生语义向量检索、多轮上下文、对话账本与 Token 统计（零 MySQL / 零 Redis / 零外部向量库）
-	kvstore.InitKVStore(cnf)
+	// cache-system 收口封装：仅与 hyperkv-api 通信（底层自动完成 HyperKV 主从读写分离与 ONNX 语义检索）
+	hyperkvapi.Init(cnf)
 
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(
@@ -50,7 +50,7 @@ func main() {
 		mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 		mux.HandleFunc("/stats", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			snap, err := kvstore.GetStats(r.Context())
+			snap, err := hyperkvapi.GetStats(r.Context())
 			if err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})

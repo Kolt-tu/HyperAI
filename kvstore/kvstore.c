@@ -1532,6 +1532,9 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         if (readonly_reject(o)) return;
         kvs_flush_all();
         if (!flag_load && g_config.role == KVS_ROLE_MASTER) {
+            if (repl_has_slaves()) {
+                repl_feed("*1\r\n$8\r\nFLUSHALL\r\n", 18);
+            }
             if (g_config.persistence == KVS_PERSIST_JOURNAL) {
                 journal_close();
                 unlink(g_config.journal_file);

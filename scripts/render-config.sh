@@ -105,6 +105,7 @@ if [[ "$APP_ENV" == "dev" ]]; then
 fi
 
 cp -f "$STACK_DIR/configs/kvstore.conf" "$OUT_DIR/kvstore.conf"
+cp -f "$STACK_DIR/configs/kvstore-slave.conf" "$OUT_DIR/kvstore-slave.conf"
 
 CONFIG_HASH="$(cat \
   "$OUT_DIR/ai-chat-service.yaml" \
@@ -112,11 +113,13 @@ CONFIG_HASH="$(cat \
   "$OUT_DIR/sensitive.yaml" \
   "$OUT_DIR/keywords.yaml" \
   "$OUT_DIR/kvstore.conf" \
+  "$OUT_DIR/kvstore-slave.conf" \
   "$ROOT_DIR/keywords-filter/configs/sensitive-dict.txt" \
   "$ROOT_DIR/keywords-filter/configs/keywords-dict.txt" \
   | sha256sum | awk '{print substr($1,1,8)}')"
 
 KVSTORE_CONF_HASH="$(sha256sum "$OUT_DIR/kvstore.conf" | awk '{print substr($1,1,8)}')"
+KVSTORE_SLAVE_CONF_HASH="$(sha256sum "$OUT_DIR/kvstore-slave.conf" | awk '{print substr($1,1,8)}')"
 SENSITIVE_CONF_HASH="$(cat "$OUT_DIR/sensitive.yaml" "$ROOT_DIR/keywords-filter/configs/sensitive-dict.txt" | sha256sum | awk '{print substr($1,1,8)}')"
 KEYWORDS_CONF_HASH="$(cat "$OUT_DIR/keywords.yaml" "$ROOT_DIR/keywords-filter/configs/keywords-dict.txt" | sha256sum | awk '{print substr($1,1,8)}')"
 SERVICE_CONF_HASH="$(sha256sum "$OUT_DIR/ai-chat-service.yaml" | awk '{print substr($1,1,8)}')"
@@ -126,6 +129,7 @@ echo "$CONFIG_HASH" > "$OUT_DIR/.config_hash"
 cat > "$OUT_DIR/.config_hashes.env" <<EOF
 CONFIG_HASH=${CONFIG_HASH}
 KVSTORE_CONF_HASH=${KVSTORE_CONF_HASH}
+KVSTORE_SLAVE_CONF_HASH=${KVSTORE_SLAVE_CONF_HASH}
 SENSITIVE_CONF_HASH=${SENSITIVE_CONF_HASH}
 KEYWORDS_CONF_HASH=${KEYWORDS_CONF_HASH}
 SERVICE_CONF_HASH=${SERVICE_CONF_HASH}

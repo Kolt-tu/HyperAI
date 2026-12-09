@@ -141,7 +141,7 @@ static const char *config_apply(const char *key, const char *val) {
         return parse_port(val, &g_config.repl_port) ? "端口必须是 1~65535 的整数" : NULL;
     }
     if (strcasecmp(key, "master_ip") == 0) {
-        if (inet_pton(AF_INET, val, &addr) != 1) return "不是合法的 IPv4 地址";
+        if (!val[0]) return "不能为空";
         return copy_str(g_config.master_ip, sizeof(g_config.master_ip), val) ? "地址太长" : NULL;
     }
     if (strcasecmp(key, "master_port") == 0) {

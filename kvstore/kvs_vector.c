@@ -1,5 +1,6 @@
 #include "kvstore.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -198,4 +199,26 @@ int kvs_vector_search(const char *csv, int topk, float min_score, kvs_vec_match_
 
     free(qvec);
     return found;
+}
+
+void kvs_vector_foreach(kvs_visit_fn fn, void *arg) {
+    if (!fn) return;
+    for (size_t i = 0; i < g_vec_store.count; i++) {
+        int dim = g_vec_store.items[i].dim;
+        const float *v = g_vec_store.items[i].vec;
+        if (!g_vec_store.items[i].key || !v || dim <= 0) continue;
+
+        size_t cap = (size_t)dim * 16 + 16;
+        char *csv = (char *)malloc(cap);
+        if (!csv) continue;
+
+        size_t pos = 0;
+        for (int j = 0; j < dim && pos + 20 < cap; j++) {
+            int n = snprintf(csv + pos, cap - pos, (j == 0) ? "%.5f" : ",%.5f", v[j]);
+            if (n > 0) pos += (size_t)n;
+        }
+        csv[pos] = '\0';
+        fn("VSET", g_vec_store.items[i].key, csv, arg);
+        free(csv);
+    }
 }

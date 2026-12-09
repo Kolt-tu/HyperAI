@@ -4,11 +4,9 @@ import (
 	chat_context "ai-chat-service/chat-server/chat-context"
 	metrics_bus "ai-chat-service/chat-server/metrics-bus"
 	"ai-chat-service/pkg/config"
-	"ai-chat-service/pkg/db/kvstore"
 	"ai-chat-service/pkg/log"
 	"ai-chat-service/proto"
-	"ai-chat-service/services/embedding"
-	"ai-chat-service/services/tokenizer"
+	"ai-chat-service/services/hyperkvapi"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,15 +36,15 @@ func NewChatService(cnf *config.Config, busMetrics *metrics_bus.BusMetrics) prot
 	}
 }
 
-func estimateSavedTokens(qa *kvstore.CachedQA, question, model string) int {
+func estimateSavedTokens(qa *hyperkvapi.CachedQA, question, model string) int {
 	if qa != nil && qa.TotalTokens > 0 {
 		return qa.TotalTokens
 	}
 	if qa == nil {
 		return 0
 	}
-	qt, _ := tokenizer.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: question}, model)
-	at, _ := tokenizer.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: qa.Answer}, model)
+	qt, _ := hyperkvapi.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: question}, model)
+	at, _ := hyperkvapi.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: qa.Answer}, model)
 	total := qt + at
 	if total <= 0 {
 		total = len([]rune(question)) + len([]rune(qa.Answer))
@@ -54,7 +52,7 @@ func estimateSavedTokens(qa *kvstore.CachedQA, question, model string) int {
 	return total
 }
 
-func formatCacheBadge(isSemantic bool, sim float32, latency time.Duration, savedNow int, snap *kvstore.StatsSnapshot) string {
+func formatCacheBadge(isSemantic bool, sim float32, latency time.Duration, savedNow int, snap *hyperkvapi.StatsSnapshot) string {
 	var header string
 	if isSemantic {
 		header = fmt.Sprintf("🧠 **来源：HyperKV 近似语义缓存命中（相似度 %.2f）**", sim)
@@ -72,7 +70,7 @@ func formatCacheBadge(isSemantic bool, sim float32, latency time.Duration, saved
 	return fmt.Sprintf("\n\n---\n> %s ｜ 耗时 **%dms** ｜ 本次节省 **%d tokens**", header, ms, savedNow)
 }
 
-func formatLLMBadge(thinkDur, ttft, total time.Duration, consumedNow int, snap *kvstore.StatsSnapshot) string {
+func formatLLMBadge(thinkDur, ttft, total time.Duration, consumedNow int, snap *hyperkvapi.StatsSnapshot) string {
 	header := "☁️ **来源：公有大模型生成**"
 	timing := fmt.Sprintf("首字 **%.2fs** · 总耗时 **%.2fs**", ttft.Seconds(), total.Seconds())
 	if thinkDur >= 500*time.Millisecond {
@@ -92,13 +90,13 @@ func (s *chatService) saveTurnContextAsync(in *proto.ChatCompletionRequest, resu
 	}
 	go func() {
 		if currTokens == 0 {
-			currTokens, _ = tokenizer.GetTokens(&currMsg, model)
+			currTokens, _ = hyperkvapi.GetTokens(&currMsg, model)
 		}
 		replyMsg := openai.ChatCompletionMessage{
 			Role:    openai.ChatMessageRoleAssistant,
 			Content: replyContent,
 		}
-		replyTokens, err := tokenizer.GetTokens(&replyMsg, model)
+		replyTokens, err := hyperkvapi.GetTokens(&replyMsg, model)
 		if err != nil {
 			log.Error("计算回答 Token 失败: ", err)
 		}
@@ -146,17 +144,8 @@ func (s *chatService) persistQAAsync(a *app, question, cacheQuery, answer string
 		}
 
 		if source == "llm" && allowCache && strings.TrimSpace(cacheQuery) != "" {
-			// 若前面尚未生成向量，异步补生成并写入 HyperKV 原生向量索引（统一小写规范化提升召回率）
-			vec := queryVec
-			if len(vec) == 0 && s.config.KVStore.EnableSemantic {
-				if v, err := embedding.GetEmbedding(kvstore.NormalizeQuestion(cacheQuery)); err == nil {
-					vec = v
-				} else {
-					log.Error("异步生成语义向量失败: ", err)
-				}
-			}
 			totalTokens := reqTokens + replyTokens
-			qa := &kvstore.CachedQA{
+			qa := &hyperkvapi.CachedQA{
 				Question:         cacheQuery,
 				Answer:           answer,
 				PromptTokens:     reqTokens,
@@ -166,12 +155,12 @@ func (s *chatService) persistQAAsync(a *app, question, cacheQuery, answer string
 				CreatedAt:        time.Now().Unix(),
 			}
 			semKey := "sem:" + uuid.New().String()
-			if err := kvstore.SaveQAWithVector(ctx, semKey, qa, vec); err != nil {
-				log.Error("写入 HyperKV 缓存与向量失败: ", err)
+			if err := hyperkvapi.SaveCache(ctx, semKey, qa, queryVec, s.config.KVStore.EnableSemantic); err != nil {
+				log.Error("写入 cache-system 缓存与向量失败: ", err)
 			}
 		}
 
-		rec := &kvstore.ChatRecord{
+		rec := &hyperkvapi.ChatRecord{
 			UserMsg:         question,
 			UserMsgTokens:   currTokens,
 			UserMsgKeywords: keywords,
@@ -182,8 +171,8 @@ func (s *chatService) persistQAAsync(a *app, question, cacheQuery, answer string
 			Model:           model,
 			CreatedAt:       time.Now().Unix(),
 		}
-		if _, err := kvstore.SaveChatRecord(ctx, rec); err != nil {
-			log.Error("写入 HyperKV 对话账本失败: ", err)
+		if _, err := hyperkvapi.SaveChatRecord(ctx, rec); err != nil {
+			log.Error("写入 cache-system 对话账本失败: ", err)
 		}
 	}()
 }
@@ -209,45 +198,26 @@ func (s *chatService) resolveCacheQuery(a *app, in *proto.ChatCompletionRequest)
 	return buildContextualCacheQuery(anchor, in.Message), true
 }
 
-// lookupCache 依次执行：L1 HyperKV 精确缓存 -> L2 本地 ONNX 向量生成 + HyperKV 原生余弦相似度检索
-func (s *chatService) lookupCache(ctx context.Context, cacheQuery string) (qa *kvstore.CachedQA, isSemantic bool, sim float32, vec []float32, hit bool) {
+// lookupCache 统一通过 cache-system (hyperkv-api) 在 HyperKV 从库执行 L1 精确缓存 GET 与 L2 语义检索 VSEARCH
+func (s *chatService) lookupCache(ctx context.Context, cacheQuery string) (qa *hyperkvapi.CachedQA, isSemantic bool, sim float32, vec []float32, hit bool) {
 	if !s.config.KVStore.EnableCache || strings.TrimSpace(cacheQuery) == "" {
 		return nil, false, 0, nil, false
 	}
-	// L1: O(1) 精确命中
-	if cached, ok, err := kvstore.GetExactQA(ctx, cacheQuery); err != nil {
-		log.Error("查询 HyperKV 精确缓存失败: ", err)
-	} else if ok {
-		return cached, false, 1.0, nil, true
+	res, err := hyperkvapi.LookupCache(
+		ctx,
+		cacheQuery,
+		s.config.KVStore.EnableCache,
+		s.config.KVStore.EnableSemantic,
+		float32(s.config.KVStore.SemanticThreshold),
+	)
+	if err != nil {
+		log.Error("查询 cache-system 缓存失败: ", err)
+		return nil, false, 0, nil, false
 	}
-
-	// L2: 近似语义向量检索（本地 ONNX bge-small-zh-v1.5 + HyperKV 原生 VSEARCH）
-	// 若 HyperKV 中尚无任何向量（例如刚 FLUSHALL 冷启动），短路跳过同步向量推理，交由回答后的异步落盘补齐
-	if s.config.KVStore.EnableSemantic && kvstore.GetVectorCount(ctx) != 0 {
-		qvec, err := embedding.GetEmbedding(kvstore.NormalizeQuestion(cacheQuery))
-		if err != nil {
-			log.Error("生成查询向量失败: ", err)
-			return nil, false, 0, nil, false
-		}
-		vec = qvec
-		threshold := float32(s.config.KVStore.SemanticThreshold)
-		// 语境化追问提高门槛到至少 0.88，避免不同主题间（实测 ~0.76~0.80）串台，同时稳定命中同主题追问（实测 ~0.90~0.94）
-		if isContextualCacheQuery(cacheQuery) && threshold < 0.88 {
-			threshold = 0.88
-		}
-		cands, err := kvstore.SearchSemanticQACandidates(ctx, qvec, threshold, 5)
-		if err != nil {
-			log.Error("HyperKV 向量语义检索失败: ", err)
-		} else {
-			for _, cand := range cands {
-				if !isSemanticCandidateCompatible(cacheQuery, cand.QA.Question) {
-					continue
-				}
-				return cand.QA, true, cand.Score, vec, true
-			}
-		}
+	if res == nil {
+		return nil, false, 0, nil, false
 	}
-	return nil, false, 0, vec, false
+	return res.QA, res.IsSemantic, res.Similarity, res.Vector, res.Hit
 }
 
 func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompletionRequest) (*proto.ChatCompletionResponse, error) {
@@ -272,7 +242,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	if allowCache {
 		if cached, isSem, sim, qvec, hit := s.lookupCache(ctx, cacheQuery); hit {
 			saved := estimateSavedTokens(cached, in.Message, app.openaiConf.Model)
-			kvstore.RecordCacheHit(ctx, isSem, saved)
+			_ = hyperkvapi.RecordCacheHit(ctx, isSem, saved)
 			if isSem {
 				s.busMetrics.SemanticCacheHitsTotalCounter.Inc()
 			} else {
@@ -280,7 +250,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 			}
 			s.busMetrics.TokensSavedTotalCounter.Add(float64(saved))
 
-			snap, _ := kvstore.GetStats(ctx)
+			snap, _ := hyperkvapi.GetStats(ctx)
 			badge := formatCacheBadge(isSem, sim, time.Since(startTime), saved, snap)
 			res := app.buildChatCompletionResponse(cached.Answer + badge)
 			currMsg := openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: in.Message}
@@ -315,12 +285,12 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	}
 	replyTokens := 0
 	if strings.TrimSpace(answer) != "" {
-		replyTokens, _ = tokenizer.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: answer}, app.openaiConf.Model)
+		replyTokens, _ = hyperkvapi.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: answer}, app.openaiConf.Model)
 	}
 	consumed := reqTokens + replyTokens
-	kvstore.RecordLLMUsage(ctx, consumed)
+	_ = hyperkvapi.RecordLLMUsage(ctx, consumed)
 	s.busMetrics.TokensConsumedTotalCounter.Add(float64(consumed))
-	snap, _ := kvstore.GetStats(ctx)
+	snap, _ := hyperkvapi.GetStats(ctx)
 	totalDur := time.Since(startTime)
 	badge := formatLLMBadge(0, totalDur, totalDur, consumed, snap)
 
@@ -378,7 +348,7 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	if allowCache {
 		if cached, isSem, sim, qvec, hit := s.lookupCache(reqCtx, cacheQuery); hit {
 			saved := estimateSavedTokens(cached, in.Message, app.openaiConf.Model)
-			kvstore.RecordCacheHit(reqCtx, isSem, saved)
+			_ = hyperkvapi.RecordCacheHit(reqCtx, isSem, saved)
 			if isSem {
 				s.busMetrics.SemanticCacheHitsTotalCounter.Inc()
 			} else {
@@ -386,7 +356,7 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 			}
 			s.busMetrics.TokensSavedTotalCounter.Add(float64(saved))
 
-			snap, _ := kvstore.GetStats(reqCtx)
+			snap, _ := hyperkvapi.GetStats(reqCtx)
 			badge := formatCacheBadge(isSem, sim, time.Since(startTime), saved, snap)
 			resultID := uuid.New().String()
 			for _, chunk := range app.buildChatCompletionStreamResponseList(resultID, cached.Answer+badge) {
@@ -522,9 +492,9 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 		return nil
 	}
 
-	// 使用本地离线 tokenizer 计算真实问答 Token（仅 ~8-20ms），
+	// 使用 cache-system 计算真实问答 Token（仅 ~8-20ms），
 	// 避免部分中转站通道在服务端注入数千 token 隐藏系统提示词导致 usage.PromptTokens 虚高失真
-	replyTokens, err := tokenizer.GetTokens(&openai.ChatCompletionMessage{
+	replyTokens, err := hyperkvapi.GetTokens(&openai.ChatCompletionMessage{
 		Role:    openai.ChatMessageRoleAssistant,
 		Content: completionContent,
 	}, app.openaiConf.Model)
@@ -540,10 +510,10 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 
 	bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer bgCancel()
-	kvstore.RecordLLMUsage(bgCtx, consumed)
+	_ = hyperkvapi.RecordLLMUsage(bgCtx, consumed)
 	s.busMetrics.TokensConsumedTotalCounter.Add(float64(consumed))
 
-	snap, _ := kvstore.GetStats(bgCtx)
+	snap, _ := hyperkvapi.GetStats(bgCtx)
 	badge := formatLLMBadge(thinkDur, ttft, totalDur, consumed, snap)
 	if err = stream.Send(app.buildStreamChunk(resultID, badge, "stop")); err != nil {
 		return err

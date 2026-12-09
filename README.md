@@ -6,10 +6,12 @@
 
 ## 核心产品与技术亮点
 
-- **自研 C 语言单核全能引擎 `HyperKV`（`kvstore/`）**：
+- **自研 C 语言单核全能引擎 `HyperKV` 主从读写分离（`kvstore/`）**：
   - NtyCo 协程网络 + 131,072 槽位 $O(1)$ Hash 引擎，兼容标准 RESP2 协议（可直接用 `redis-cli` 连接查询与管理）；
-  - 原生实现 **TTL 过期淘汰**（`SETEX` / `EXPIRE` / `TTL` / `PEXPIREAT`）、**原子计数器**（`INCR` / `INCRBY`）、**原生 float32 向量索引与余弦相似度 Top-K 检索**（`VSET` / `VSEARCH` / `VDEL` / `VSIZE`），全命令通过 `io_uring` / `pwritev+fdatasync` 持久化至 `journal.aof` 跨重启无损恢复，支持 `FLUSHALL` / `FLUSHDB` 同步清空内存与磁盘日志；
-  - **彻底移除外部 Redis、MySQL 与外部云向量库**，所有精确缓存、语义向量、多轮上下文、对话账本、Token 消耗与节省统计 100% 统一落盘 `HyperKV`。
+  - 部署 **Master (`kvstore:2000`, 复制端口 `:2050`) + Slave (`kvstore-slave:2000`)** 主从集群，全量同步与增量复制同步支持 KV、TTL、原子计数器及 **原生向量索引（`VSET`/`VSEARCH`/`VDEL`/`FLUSHALL`）**；
+  - **写操作（`SET`/`VSET`/`SETEX`/`INCRBY`）统一落 Master** 并通过 `journal.aof` 持久化，**读与语义向量检索（`GET`/`VSEARCH`）分流到 Slave**，彻底消除高并发向量点积检索对写入路径的竞争，实测万级向量亚毫秒级响应。
+- **独立 `cache-system` 边界封装（`hyperkv-api` + `embedding` + `tokenizer`）**：
+  - 新建 Go 微服务 **`hyperkv-api`（`:8090`）** 作为 `cache-system` 统一出口网关，对内封装 HyperKV 主从连接池、ONNX 语义服务（`embedding:3003`）与分词服务（`tokenizer:3002`），**对外仅与 `ai-chat-service` 通信**，彻底解耦底层存储与缓存编排逻辑。
 - **L1 精确缓存 + L2 独立 ONNX 语义检索 + 多轮追问语境化检索（`embedding/` + `ai-chat-service/`）**：
   - 将本地离线 ONNX 语义模型独立拆分为 **`embedding` 微服务（`:3003`）**，预烘焙 INT8 量化版 **`BAAI/bge-small-zh-v1.5`**（512 维中文语义向量，CPU 推理 ~20ms，零外部 Embedding API 费用）；`tokenizer` 服务（`:3002`）回归纯 `tiktoken` 词表计算，职责完全解耦；
   - 内置**中英文计算机术语规范化引擎**（如 `rbtree` / `rb-tree` / `red black tree` → `红黑树`，`skiplist` → `跳表`，`hashmap` → `哈希表`，`quicksort` → `快速排序`等），消除跨语言缩写的向量偏移；
@@ -20,7 +22,7 @@
   - 全局复用 HTTP/2 Keep-Alive 连接池，支持推理模型思考链实时透传（展示思考进度与耗时），内置 40ms 漏桶平滑吐字缓冲器吸收上游网络突发抖动；
   - 客户端断开级联取消 + 上游流式空闲超时看门狗，避免僵尸连接与页面死等。
 - **一键增量部署与可观测性**：
-  - 宿主机仅需安装 Docker，**直接 `git clone` 即可一条命令部署全部 7 个微服务**（自动初始化 Swarm、BuildKit 缓存挂载加速编译、按目录内容哈希增量构建、未改动服务零重启）；
+  - 宿主机仅需安装 Docker，**直接 `git clone` 即可一条命令部署全部 9 个微服务实例**（自动初始化 Swarm、BuildKit 缓存挂载加速编译、按目录内容哈希增量构建、未改动服务零重启）；
   - 暴露 `/api/health`、`/api/stats` 与 Prometheus `:8080/metrics`。
 
 ---
@@ -34,13 +36,16 @@ Browser (:7080 HyperAI Web UI)
 ai-chat-backend (Go/Gin 网关: 限流 / CORS / 静态托管 / 漏桶平滑吐字)
     │  gRPC Server Streaming (Bearer Token 鉴权 + 思考链透传)
     ▼
-ai-chat-service (Go 核心对话引擎: 多级缓存编排 / 语境化追问检索 / HTTP/2 连接池 / Prometheus :8080)
+ai-chat-service (Go 核心对话引擎: 敏感词过滤 / 多轮追问判断 / HTTP/2 连接池 / Prometheus :8080)
     ├── sensitive-filter (Go/gRPC/DFA 敏感词拦截 :50053)
     ├── keywords-filter  (Go/gRPC/DFA 关键词异步提取 :50054)
-    ├── tokenizer        (Python Flask: 离线 tiktoken 分词与真实 Token 计数 :3002)
-    ├── embedding        (Python Flask + ONNXRuntime: 本地离线 bge-small-zh-v1.5 + 术语规范化 /embed :3003)
-    ├── HyperKV          (自研 C 语言: O(1) Hash + TTL + VSET/VSEARCH 向量检索 + INCRBY 统计 + AOF :2000)
-    └── Public LLM API   (OpenAI 兼容 SSE 流式大模型，默认对接 DeepSeek 官方 API)
+    ├── Public LLM API   (OpenAI 兼容 SSE 流式大模型，默认对接 DeepSeek 官方 API)
+    └── cache-system     (核心对话引擎仅与 hyperkv-api 通信)
+         └── hyperkv-api (Go :8090 缓存与主从读写分离网关)
+              ├── kvstore       (HyperKV Master :2000/:2050 写缓存 + VSET 向量落盘 AOF)
+              ├── kvstore-slave (HyperKV Slave  :2000       全量/增量复制 + GET/VSEARCH 语义检索)
+              ├── embedding     (Python + ONNX: bge-small-zh-v1.5 + 中英术语规范化 :3003)
+              └── tokenizer     (Python + tiktoken: 离线真实 Token 计数 :3002)
 ```
 
 ---
@@ -54,7 +59,7 @@ git clone git@gitlab.0voice.com:tulongqing/aichat.git
 cd aichat
 
 # 仅需传入你的大模型 API Key（默认对接 DeepSeek 官方 API: deepseek-chat）
-# 脚本会自动初始化 Docker Swarm、构建镜像、渲染配置并完成全部 7 个服务的健康验收
+# 脚本会自动初始化 Docker Swarm、构建镜像、渲染配置并完成全部 9 个服务实例的健康验收
 LLM_API_KEY="sk-你的API_Key" bash scripts/deploy-prod.sh
 ```
 

@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <stdint.h>
@@ -186,6 +187,7 @@ static void slave_full_sync(int idx) {
 
     cb_reset(&s->pending);
     kvs_foreach(snapshot_visit, &s->pending);
+    kvs_vector_foreach(snapshot_visit, &s->pending);
     const char *done = "*1\r\n$8\r\nSYNCDONE\r\n";
     cb_append(&s->pending, done, strlen(done));
 
@@ -413,17 +415,29 @@ void repl_slave_sync_done(void) {
 }
 
 static int connect_master(void) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(g_master_port);
-    inet_pton(AF_INET, g_master_ip, &addr.sin_addr);
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        close(fd);
+    struct addrinfo hints, *res = NULL, *rp = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", g_master_port);
+    if (getaddrinfo(g_master_ip, port_str, &hints, &res) != 0 || !res) {
         return -1;
     }
-    set_nodelay_nonblock(fd, 0);
+
+    int fd = -1;
+    for (rp = res; rp != NULL; rp = rp->ai_next) {
+        fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, rp->ai_addr, rp->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd >= 0) {
+        set_nodelay_nonblock(fd, 0);
+    }
     return fd;
 }
 

@@ -9,7 +9,7 @@ import (
 	"ai-chat-service/services"
 	keywords_filter "ai-chat-service/services/keywords-filter"
 	keywords_proto "ai-chat-service/services/keywords-filter/proto"
-	"ai-chat-service/services/tokenizer"
+	"ai-chat-service/services/hyperkvapi"
 	"context"
 	"net"
 	"net/http"
@@ -219,7 +219,7 @@ func (a *app) rebuildMessages(contextList []*chat_context.ChatMessage, currMessa
 		if cached, ok := botDescTokenCache.Load(cacheKey); ok {
 			botTokens = cached.(int)
 		} else {
-			botTokens, err = tokenizer.GetTokens(&sysMessage, a.openaiConf.Model)
+			botTokens, err = hyperkvapi.GetTokens(&sysMessage, a.openaiConf.Model)
 			if err != nil {
 				log.Error(err)
 				return
@@ -229,7 +229,7 @@ func (a *app) rebuildMessages(contextList []*chat_context.ChatMessage, currMessa
 	}
 
 	messages = []openai.ChatCompletionMessage{currMessage}
-	currTokens, err = tokenizer.GetTokens(&currMessage, a.openaiConf.Model)
+	currTokens, err = hyperkvapi.GetTokens(&currMessage, a.openaiConf.Model)
 	if err != nil {
 		log.Error(err)
 		return

@@ -32,6 +32,60 @@ services:
       restart_policy:
         condition: on-failure
 
+  kvstore-slave:
+    image: localhost/aichat/kvstore:${KVSTORE_TAG:-1.0.0}
+    networks:
+      - ai-chat-net
+    configs:
+      - source: kvstore-slave-conf
+        target: /app/kvstore.conf
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2000 || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 3s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
+  hyperkv-api:
+    image: localhost/aichat/hyperkv-api:${HYPERKV_API_TAG:-1.0.0}
+    networks:
+      - ai-chat-net
+    environment:
+      LISTEN_ADDR: ":8090"
+      MASTER_ADDR: "kvstore:2000"
+      SLAVE_ADDR: "kvstore-slave:2000"
+      EMBEDDING_URL: "http://embedding:3003"
+      TOKENIZER_URL: "http://tokenizer:3002"
+      SEMANTIC_THRESHOLD: "${SEMANTIC_THRESHOLD:-0.85}"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/health"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+      start_period: 5s
+    deploy:
+      mode: replicated
+      replicas: 1
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: start-first
+
   tokenizer:
     image: localhost/aichat/tokenizer:${TOKENIZER_TAG:-1.0.0}
     networks:
@@ -201,6 +255,9 @@ configs:
   kvstore-conf:
     name: aichat_kvstore-conf-${KVSTORE_CONF_HASH:-v1}
     file: ./configs/prod/kvstore.conf
+  kvstore-slave-conf:
+    name: aichat_kvstore-slave-conf-${KVSTORE_SLAVE_CONF_HASH:-v1}
+    file: ./configs/prod/kvstore-slave.conf
   sensitive-conf:
     name: aichat_sensitive-conf-${SENSITIVE_CONF_HASH:-v1}
     file: ./configs/prod/sensitive.yaml

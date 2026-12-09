@@ -39,3 +39,5 @@ dependOn:
     address: "http://tokenizer:3002"
   embedding:
     address: "http://embedding:3003"
+  hyperkvApi:
+    address: "http://hyperkv-api:8090"
