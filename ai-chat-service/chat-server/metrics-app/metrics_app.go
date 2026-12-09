@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"google.golang.org/grpc"
 )
 
 const (
@@ -25,7 +24,7 @@ func NewStreamMiddleware(registry *prometheus.Registry) *StreamMiddleware {
 		Subsystem:   SUBSYSTEM,
 		Name:        "requests_total",
 		ConstLabels: map[string]string{"app": "ai_chat"},
-		Help:        "累计 gRPC 流式请求次数",
+		Help:        "累计 zRPC 流式请求次数",
 	}, []string{"full_method"})
 
 	gauge := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -64,15 +63,14 @@ func NewStreamMiddleware(registry *prometheus.Registry) *StreamMiddleware {
 	}
 }
 
-func (s *StreamMiddleware) WrapHandler() grpc.StreamServerInterceptor {
-	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		label := prometheus.Labels{"full_method": info.FullMethod}
-		s.handlerCounter.With(label).Inc()
-		s.handlerAtHour.With(label).Observe(float64(time.Now().Hour()))
-		start := time.Now()
-		defer func() {
-			s.handlerDuration.With(label).Observe(float64(time.Since(start).Milliseconds()))
-		}()
-		return handler(srv, ss)
-	}
+// Record 统计单次 zRPC 流式请求调用次数、小时分布与耗时
+func (s *StreamMiddleware) Record(fullMethod string, fn func() error) error {
+	label := prometheus.Labels{"full_method": fullMethod}
+	s.handlerCounter.With(label).Inc()
+	s.handlerAtHour.With(label).Observe(float64(time.Now().Hour()))
+	start := time.Now()
+	defer func() {
+		s.handlerDuration.With(label).Observe(float64(time.Since(start).Milliseconds()))
+	}()
+	return fn()
 }

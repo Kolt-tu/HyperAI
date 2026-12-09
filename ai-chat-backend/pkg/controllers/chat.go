@@ -3,7 +3,6 @@ package controllers
 import (
 	"ai-chat-backend/pkg/config"
 	"ai-chat-backend/pkg/log"
-	"ai-chat-backend/services"
 	ai_chat_service "ai-chat-backend/services/ai-chat-service"
 	chat_proto "ai-chat-backend/services/ai-chat-service/proto"
 	"context"
@@ -113,14 +112,9 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 		ParentMessageId: messageID,
 	}
 
-	pool := ai_chat_service.GetAiChatServiceClientPool()
-	conn := pool.Get()
-	defer pool.Put(conn)
-
-	// 浏览器断开（关闭页面/点停止）时级联取消 gRPC 流，及时释放上游大模型连接
+	// 浏览器断开（关闭页面/点停止）时级联取消 zRPC 流，及时释放上游大模型连接
 	baseCtx, cancel := context.WithCancel(ctx.Request.Context())
 	defer cancel()
-	grpcCtx := services.AppendBearerTokenToContext(baseCtx, c.config.DependOn.AiChatService.AccessToken)
 	in := &chat_proto.ChatCompletionRequest{
 		Id:            messageID,
 		Message:       payload.Prompt,
@@ -140,13 +134,13 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 		},
 	}
 
-	stream, err := chat_proto.NewChatClient(conn).ChatCompletionStream(grpcCtx, in)
+	stream, err := ai_chat_service.OpenChatStream(baseCtx, in)
 	if err != nil {
-		log.Error("调用 ai-chat-service 失败: ", err)
+		log.Error("调用 ai-chat-service (zRPC) 失败: ", err)
 		ctx.JSON(200, gin.H{"status": "Fail", "message": fmt.Sprintf("%v", err), "data": nil})
 		return
 	}
-	defer stream.CloseSend()
+	defer stream.Close()
 
 	ctx.Header("Content-Type", "application/octet-stream")
 	ctx.Header("Cache-Control", "no-cache")
@@ -156,7 +150,11 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 	go func() {
 		defer close(events)
 		for {
-			rsp, err := stream.Recv()
+			rsp := &chat_proto.ChatCompletionStreamResponse{}
+			err := stream.Recv(rsp)
+			if err != nil {
+				rsp = nil
+			}
 			select {
 			case events <- streamEvent{rsp: rsp, err: err}:
 			case <-baseCtx.Done():

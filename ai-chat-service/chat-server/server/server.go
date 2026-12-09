@@ -23,13 +23,22 @@ import (
 
 var protoUnmarshaler = protojson.UnmarshalOptions{DiscardUnknown: true}
 
+type ChatStreamServer interface {
+	Context() context.Context
+	Send(*proto.ChatCompletionStreamResponse) error
+}
+
+type ChatService interface {
+	ChatCompletion(ctx context.Context, in *proto.ChatCompletionRequest) (*proto.ChatCompletionResponse, error)
+	ChatCompletionStream(in *proto.ChatCompletionRequest, stream ChatStreamServer) error
+}
+
 type chatService struct {
-	proto.UnimplementedChatServer
 	config     *config.Config
 	busMetrics *metrics_bus.BusMetrics
 }
 
-func NewChatService(cnf *config.Config, busMetrics *metrics_bus.BusMetrics) proto.ChatServer {
+func NewChatService(cnf *config.Config, busMetrics *metrics_bus.BusMetrics) ChatService {
 	return &chatService{
 		config:     cnf,
 		busMetrics: busMetrics,
@@ -317,9 +326,9 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	return res, nil
 }
 
-func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stream proto.Chat_ChatCompletionStreamServer) error {
+func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stream ChatStreamServer) error {
 	startTime := time.Now()
-	// 跟随下游 gRPC 流上下文：浏览器点停止/断开时级联中止上游大模型请求，避免僵尸连接
+	// 跟随下游 zRPC 流上下文：浏览器点停止/断开时级联中止上游大模型请求，避免僵尸连接
 	reqCtx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
 	ctxCache := chat_context.NewKVStoreCache()

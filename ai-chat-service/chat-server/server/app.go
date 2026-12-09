@@ -2,14 +2,11 @@ package server
 
 import (
 	chat_context "ai-chat-service/chat-server/chat-context"
-	"ai-chat-service/pkg/config"
 	"ai-chat-service/pkg/log"
 	"ai-chat-service/pkg/zerror"
 	"ai-chat-service/proto"
-	"ai-chat-service/services"
-	keywords_filter "ai-chat-service/services/keywords-filter"
-	keywords_proto "ai-chat-service/services/keywords-filter/proto"
 	"ai-chat-service/services/hyperkvapi"
+	keywords_filter "ai-chat-service/services/keywords-filter"
 	"context"
 	"net"
 	"net/http"
@@ -305,12 +302,7 @@ func (a *app) findTopicAnchor(pid string) string {
 }
 
 func (a *app) sensitive(in *proto.ChatCompletionRequest) (bool, string, error) {
-	pool := keywords_filter.GetSensitiveClientPool()
-	conn := pool.Get()
-	defer pool.Put(conn)
-
-	ctx := services.AppendBearerTokenToContext(context.Background(), config.GetConfig().DependOn.Sensitive.AccessToken)
-	res, err := keywords_proto.NewFilterClient(conn).Validate(ctx, &keywords_proto.FilterReq{Text: in.Message})
+	res, err := keywords_filter.Validate(context.Background(), in.Message)
 	if err != nil {
 		log.Error("敏感词服务调用失败: ", err)
 		return false, "", err
@@ -322,12 +314,7 @@ func (a *app) sensitive(in *proto.ChatCompletionRequest) (bool, string, error) {
 }
 
 func (a *app) keywords(text string) []string {
-	pool := keywords_filter.GetKeywordsClientPool()
-	conn := pool.Get()
-	defer pool.Put(conn)
-
-	ctx := services.AppendBearerTokenToContext(context.Background(), config.GetConfig().DependOn.Keywords.AccessToken)
-	res, err := keywords_proto.NewFilterClient(conn).FindAll(ctx, &keywords_proto.FilterReq{Text: text})
+	res, err := keywords_filter.FindAll(context.Background(), text)
 	if err != nil {
 		log.Error("关键词服务调用失败: ", err)
 		return []string{}

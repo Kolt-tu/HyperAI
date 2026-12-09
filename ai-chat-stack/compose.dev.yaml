@@ -119,7 +119,7 @@ services:
       - ./configs/dev/sensitive.yaml:/app/config.yaml:ro
       - ../keywords-filter/configs/sensitive-dict.txt:/app/dict.txt:ro
     healthcheck:
-      test: ["CMD", "grpc_health_probe", "-addr=:50053"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 50053 || exit 1"]
       interval: 5s
       timeout: 2s
       retries: 5
@@ -136,7 +136,7 @@ services:
       - ./configs/dev/keywords.yaml:/app/config.yaml:ro
       - ../keywords-filter/configs/keywords-dict.txt:/app/dict.txt:ro
     healthcheck:
-      test: ["CMD", "grpc_health_probe", "-addr=:50054"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 50054 || exit 1"]
       interval: 5s
       timeout: 2s
       retries: 5
@@ -161,7 +161,7 @@ services:
       mock-openai-api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "grpc_health_probe", "-addr=:50055"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 50055 || exit 1"]
       interval: 5s
       timeout: 2s
       retries: 5

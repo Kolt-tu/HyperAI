@@ -1,6 +1,6 @@
 # HyperAI · Powered by HyperKV
 
-> **零外部数据库依赖（无 Redis / 无 MySQL / 无云向量库）**，基于 **自研 C 语言 `HyperKV`（KV + TTL + 原生向量语义检索 + 原子统计 + `journal.aof` 持久化）+ 本地离线 ONNX 中文语义模型（`bge-small-zh-v1.5`）+ Go gRPC 流式网关 + Docker Swarm + GitLab CI/CD** 打造的极速语义缓存 AI 对话平台。
+> **零外部数据库依赖（无 Redis / 无 MySQL / 无云向量库）**，基于 **自研 C 语言 `HyperKV`（主从读写分离 + 原生向量语义检索 + `journal.aof`）+ 自研 `zRPC` 协议（6 字节 CRC32 帧头 + Server-Streaming）+ 本地离线 ONNX 中文语义模型 + Docker Swarm + GitLab CI/CD** 打造的极速语义缓存 AI 对话平台。
 
 ---
 
@@ -34,11 +34,11 @@ Browser (:7080 HyperAI Web UI)
     │  HTTP NDJSON 平滑流式转发 + /api/stats
     ▼
 ai-chat-backend (Go/Gin 网关: 限流 / CORS / 静态托管 / 漏桶平滑吐字)
-    │  gRPC Server Streaming (Bearer Token 鉴权 + 思考链透传)
+    │  自研 zRPC Server Streaming (6B CRC32 帧头 + JSON + Bearer 鉴权)
     ▼
 ai-chat-service (Go 核心对话引擎: 敏感词过滤 / 多轮追问判断 / HTTP/2 连接池 / Prometheus :8080)
-    ├── sensitive-filter (Go/gRPC/DFA 敏感词拦截 :50053)
-    ├── keywords-filter  (Go/gRPC/DFA 关键词异步提取 :50054)
+    ├── sensitive-filter (Go/zRPC/DFA 敏感词拦截 :50053)
+    ├── keywords-filter  (Go/zRPC/DFA 关键词异步提取 :50054)
     ├── Public LLM API   (OpenAI 兼容 SSE 流式大模型，默认对接 DeepSeek 官方 API)
     └── cache-system     (核心对话引擎仅与 hyperkv-api 通信)
          └── hyperkv-api (Go :8090 缓存与主从读写分离网关)

@@ -142,7 +142,7 @@ services:
       - source: sensitive-dict
         target: /app/dict.txt
     healthcheck:
-      test: ["CMD", "grpc_health_probe", "-addr=:50053"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 50053 || exit 1"]
       interval: 5s
       timeout: 2s
       retries: 3
@@ -171,7 +171,7 @@ services:
       - source: keywords-dict
         target: /app/dict.txt
     healthcheck:
-      test: ["CMD", "grpc_health_probe", "-addr=:50054"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 50054 || exit 1"]
       interval: 5s
       timeout: 2s
       retries: 3
@@ -198,7 +198,7 @@ services:
       - source: chat-service-conf
         target: /app/config.yaml
     healthcheck:
-      test: ["CMD", "grpc_health_probe", "-addr=:50055"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 50055 || exit 1"]
       interval: 5s
       timeout: 2s
       retries: 3

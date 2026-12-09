@@ -1,16 +1,16 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/health"
-	"google.golang.org/grpc/health/grpc_health_v1"
 	"keywords-filter/filter-server/interceptor"
 	"keywords-filter/filter-server/server"
 	"keywords-filter/pkg/config"
 	"keywords-filter/pkg/filter"
 	"keywords-filter/pkg/log"
+	"keywords-filter/pkg/zrpc"
 	"keywords-filter/proto"
 	"net"
 )
@@ -42,18 +42,31 @@ func main() {
 
 	// 3. 加载 DFA 词库
 	filter.InitFilter(*dictFile)
+	svc := server.NewFilterService(filter.GetFilter())
 
-	// 4. 监听端口并注册 gRPC 服务 + 拦截器 + 健康检查
+	// 4. 监听端口并启动自研 zRPC 服务端（CRC32 校验 + JSON 载荷 + Bearer 鉴权）
 	addr := fmt.Sprintf("%s:%d", cnf.Server.IP, cnf.Server.Port)
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := grpc.NewServer(grpc.UnaryInterceptor(interceptor.UnaryAuthInterceptor))
-	proto.RegisterFilterServer(s, server.NewFilterService(filter.GetFilter()))
-	grpc_health_v1.RegisterHealthServer(s, health.NewServer())
+	s := zrpc.NewServer(interceptor.ValidateToken)
+	s.RegisterUnary("Validate", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var req proto.FilterReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		return svc.Validate(ctx, &req)
+	})
+	s.RegisterUnary("FindAll", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var req proto.FilterReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		return svc.FindAll(ctx, &req)
+	})
 
-	fmt.Printf("keywords-filter gRPC 服务已启动，监听: %s，加载词库: %s\n", addr, *dictFile)
+	fmt.Printf("keywords-filter zRPC 服务已启动，监听: %s，加载词库: %s\n", addr, *dictFile)
 	if err = s.Serve(lis); err != nil {
 		log.Fatal(err)
 	}

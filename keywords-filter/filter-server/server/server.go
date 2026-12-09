@@ -6,12 +6,16 @@ import (
 	"keywords-filter/proto"
 )
 
+type FilterService interface {
+	Validate(ctx context.Context, in *proto.FilterReq) (*proto.ValidateRes, error)
+	FindAll(ctx context.Context, in *proto.FilterReq) (*proto.FindAllRes, error)
+}
+
 type filterService struct {
-	proto.UnimplementedFilterServer
 	filter filter.IFilter
 }
 
-func NewFilterService(f filter.IFilter) proto.FilterServer {
+func NewFilterService(f filter.IFilter) FilterService {
 	return &filterService{filter: f}
 }
 

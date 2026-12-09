@@ -1,10 +1,8 @@
 # syntax=docker/dockerfile:1
-# BuildKit 缓存挂载：Go 模块与编译缓存跨部署持久化，增量构建从分钟级降到秒级
+# BuildKit 缓存挂载：已彻底移除 gRPC / grpc-health-probe，增量构建秒级完成
 FROM golang:1.26-alpine AS builder
 ENV GOPROXY=https://goproxy.cn,direct \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64
-
-RUN go install github.com/grpc-ecosystem/grpc-health-probe@v0.4.63
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -21,8 +19,7 @@ RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
 
 WORKDIR /app
 COPY --from=builder /out/chat-server /app/chat-server
-COPY --from=builder /go/bin/grpc-health-probe /usr/local/bin/grpc_health_probe
-RUN chmod +x /usr/local/bin/grpc_health_probe /app/chat-server
+RUN chmod +x /app/chat-server
 
 EXPOSE 50055 8080
 ENTRYPOINT ["./chat-server"]
