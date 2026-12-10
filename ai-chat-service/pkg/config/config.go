@@ -36,8 +36,6 @@ type Config struct {
 		StreamIdleTimeout int `mapstructure:"stream_idle_timeout"`
 	}
 	KVStore struct {
-		Host              string  `mapstructure:"host"`
-		Port              int     `mapstructure:"port"`
 		EnableCache       bool    `mapstructure:"enable_cache"`
 		EnableSemantic    bool    `mapstructure:"enable_semantic"`
 		SemanticThreshold float64 `mapstructure:"semantic_threshold"`
@@ -50,12 +48,6 @@ type Config struct {
 		Keywords struct {
 			Address     string
 			AccessToken string
-		}
-		Tokenizer struct {
-			Address string
-		}
-		Embedding struct {
-			Address string
 		}
 		HyperKVAPI struct {
 			Address string

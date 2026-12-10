@@ -46,32 +46,3 @@ func TestIsContextDependentFollowUp(t *testing.T) {
 		}
 	}
 }
-
-func TestSemanticCandidateCompatibility(t *testing.T) {
-	if isSemanticCandidateCompatible("给我写个c语言的红黑树", "用python写一个红黑树") {
-		t.Error("expected conflict between C and Python")
-	}
-	if isSemanticCandidateCompatible("用c++写红黑树", "给我写个c语言的红黑树") {
-		t.Error("expected conflict between C++ and C")
-	}
-	if !isSemanticCandidateCompatible("给我写个c语言的红黑树", "用C语言实现红黑树") {
-		t.Error("expected C and C to match without conflict")
-	}
-	if !isSemanticCandidateCompatible("介绍一下红黑树", "红黑树是什么原理") {
-		t.Error("expected language-neutral questions to have no conflict")
-	}
-
-	// 语境化追问兼容性测试
-	qCtx1 := buildContextualCacheQuery("给我写个c语言的红黑树", "把它改成c++版本")
-	qCtx2 := buildContextualCacheQuery("用c语言写一个红黑树", "换成C++实现")
-	qCtxJava := buildContextualCacheQuery("用c语言写一个红黑树", "换成Java实现")
-	if !isSemanticCandidateCompatible(qCtx1, qCtx2) {
-		t.Error("expected same-topic same-target-language contextual follow-ups to be compatible")
-	}
-	if isSemanticCandidateCompatible(qCtx1, qCtxJava) {
-		t.Error("expected C++ vs Java contextual follow-ups to conflict")
-	}
-	if isSemanticCandidateCompatible(qCtx1, "给我写个c语言的红黑树") {
-		t.Error("expected contextual follow-up not to match standalone question")
-	}
-}

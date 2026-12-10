@@ -23,8 +23,6 @@ chat:
   stream_idle_timeout: ${LLM_STREAM_IDLE_TIMEOUT}
 # 纯自研单引擎：HyperKV 统一承接精确缓存、原生语义向量检索、多轮上下文、对话账本与 Token 统计
 kvstore:
-  host: "kvstore"
-  port: 2000
   enable_cache: ${KVSTORE_ENABLE_CACHE}
   enable_semantic: ${KVSTORE_ENABLE_SEMANTIC}
   semantic_threshold: ${SEMANTIC_THRESHOLD}
@@ -35,9 +33,5 @@ dependOn:
   keywords:
     address: "keywords:50054"
     accessToken: "${FILTER_TOKEN}"
-  tokenizer:
-    address: "http://tokenizer:3002"
-  embedding:
-    address: "http://embedding:3003"
   hyperkvApi:
     address: "http://hyperkv-api:8090"

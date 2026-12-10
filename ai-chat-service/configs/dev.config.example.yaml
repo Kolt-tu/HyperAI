@@ -19,15 +19,10 @@ chat:
   min_response_tokens: 2048
   context_ttl: 1800
   context_len: 4
-mysql:
-  dsn: "root:123456@tcp(127.0.0.1:3306)/ai_chat?collation=utf8mb4_unicode_ci&charset=utf8mb4"
-  maxLifeTime: 3600
-  maxOpenConn: 10
-  maxIdleConn: 10
 kvstore:
-  host: "127.0.0.1"
-  port: 2000
   enable_cache: true
+  enable_semantic: true
+  semantic_threshold: 0.85
 dependOn:
   sensitive:
     address: "127.0.0.1:50053"
@@ -35,14 +30,5 @@ dependOn:
   keywords:
     address: "127.0.0.1:50054"
     accessToken: "aichat-local-dev-token-2026"
-  tokenizer:
-    address: "http://127.0.0.1:3002"
-  embedding:
-    address: "http://127.0.0.1:3003"
   hyperkvApi:
     address: "http://127.0.0.1:8090"
-vectorDB:
-  url: ""
-  token: ""
-  collection: "chat_records"
-  timeout: 10

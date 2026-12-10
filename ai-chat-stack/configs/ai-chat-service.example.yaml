@@ -21,8 +21,6 @@ chat:
   context_len: 4
 # 零外部数据库（无 MySQL / 无 Redis / 无云向量库），全部由自研 C 语言 HyperKV 一体化承载
 kvstore:
-  host: "kvstore"
-  port: 2000
   enable_cache: true
   enable_semantic: true
   semantic_threshold: 0.85
@@ -33,9 +31,5 @@ dependOn:
   keywords:
     address: "keywords:50054"
     accessToken: "REPLACE_WITH_INTERNAL_TOKEN"
-  tokenizer:
-    address: "http://tokenizer:3002"
-  embedding:
-    address: "http://embedding:3003"
   hyperkvApi:
     address: "http://hyperkv-api:8090"
