@@ -1,6 +1,7 @@
 package zrpc
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -9,7 +10,9 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestFrameHeaderMatchesCWireFormat(t *testing.T) {
@@ -147,5 +150,82 @@ func TestUnaryStreamAndAuth(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "k:A,k:B,k:C" {
 		t.Fatalf("unexpected stream output: %v", got)
+	}
+	pool.Close()
+}
+
+func TestPoolBoundedConcurrencyAndIdlePingTimeout(t *testing.T) {
+	srv := NewServer(nil)
+	srv.RegisterUnary("Ping", func(ctx context.Context, raw json.RawMessage) (any, error) {
+		return map[string]bool{"ok": true}, nil
+	})
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+	go func() { _ = srv.Serve(lis) }()
+
+	pool := NewPool(lis.Addr().String())
+	defer pool.Close()
+
+	// 1. 验证并发复用不超信号量上限（20 协程并发调用）
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var res map[string]bool
+			if err := pool.Call(context.Background(), "Ping", "", nil, &res); err != nil || !res["ok"] {
+				t.Errorf("concurrent Ping failed: %v, %v", res, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if len(pool.sem) != 0 {
+		t.Fatalf("semaphore leaked: len=%d", len(pool.sem))
+	}
+
+	// 2. 验证空闲检测使用调用方 ctx 超时，不会因对端静默卡死
+	silentLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silentLis.Close()
+	go func() {
+		conn, acceptErr := silentLis.Accept()
+		if acceptErr == nil {
+			time.Sleep(2 * time.Second)
+			_ = conn.Close()
+		}
+	}()
+
+	silentConn, err := net.Dial("tcp", silentLis.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silentConn.Close()
+
+	p2 := NewPool(silentLis.Addr().String())
+	defer p2.Close()
+	// 注入一条伪造的过期空闲连接，测试 get(ctx) 会在 ctx 取消或超时内快速返回而非永久阻塞
+	p2.conns <- &pooledConn{
+		conn:     silentConn,
+		r:        bufio.NewReaderSize(silentConn, 32*1024),
+		lastUsed: time.Now().Add(-idlePingInterval - time.Second),
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = p2.get(ctx)
+	if err == nil {
+		t.Fatal("expected get to fail on silent peer timeout")
+	}
+	if time.Since(start) > 800*time.Millisecond {
+		t.Fatalf("get took too long: %v", time.Since(start))
+	}
+	if len(p2.sem) != 0 {
+		t.Fatalf("p2 semaphore leaked: len=%d", len(p2.sem))
 	}
 }

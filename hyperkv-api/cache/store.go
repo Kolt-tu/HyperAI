@@ -12,14 +12,15 @@ import (
 )
 
 const (
-	ContextPrefix     = "ai_chat_service_"
-	keyTokensConsumed = "stats:tokens_consumed"
-	keyTokensSaved    = "stats:tokens_saved"
-	keyLLMCalls       = "stats:llm_calls"
-	keyExactHits      = "stats:exact_hits"
-	keySemanticHits   = "stats:semantic_hits"
-	keyTotalRecords   = "stats:total_records"
-	keyRecordSeq      = "rec:seq"
+	ContextPrefix          = "ai_chat_service_"
+	DefaultCacheTTLSeconds = 604800 // 7 天默认缓存 TTL，避免持久化体积无限膨胀
+	keyTokensConsumed      = "stats:tokens_consumed"
+	keyTokensSaved         = "stats:tokens_saved"
+	keyLLMCalls            = "stats:llm_calls"
+	keyExactHits           = "stats:exact_hits"
+	keySemanticHits        = "stats:semantic_hits"
+	keyTotalRecords        = "stats:total_records"
+	keyRecordSeq           = "rec:seq"
 )
 
 // CachedQA 统一存储在 HyperKV 中的结构化问答缓存条目
@@ -47,11 +48,10 @@ type ChatRecord struct {
 	CreatedAt       int64    `json:"created_at"`
 }
 
-// StatsSnapshot HyperAI + HyperKV 实时统计快照（含当前读节点标识）
+// StatsSnapshot HyperAI + HyperKV 实时统计快照
 type StatsSnapshot struct {
 	Product        string  `json:"product"`
 	Engine         string  `json:"engine"`
-	ReadNode       string  `json:"read_node"`
 	TokensConsumed int64   `json:"tokens_consumed"`
 	TokensSaved    int64   `json:"tokens_saved"`
 	TokenSaveRate  float64 `json:"token_save_rate"`
@@ -68,7 +68,6 @@ type LookupResult struct {
 	Hit        bool      `json:"hit"`
 	IsSemantic bool      `json:"is_semantic"`
 	Similarity float32   `json:"similarity"`
-	ReadNode   string    `json:"read_node"`
 	Vector     []float32 `json:"vector,omitempty"`
 	QA         *CachedQA `json:"qa,omitempty"`
 }
@@ -80,9 +79,10 @@ type Config struct {
 	EmbeddingAddr     string
 	TokenizerAddr     string
 	SemanticThreshold float64
+	CacheTTLSeconds   int
 }
 
-// Store 封装 cache-system：Master 写（SET + VSET 向量同步）、Slave 读（GET + VSEARCH 语义检索），
+// Store 封装 cache-system：Master 写（SET/SETEX + VSET 向量同步）、Slave 读（GET + VSEARCH 语义检索），
 // 并协调内部 ONNX Embedding (zRPC) 与 Tokenizer (zRPC) 微服务
 type Store struct {
 	masterPool       *resp.Pool
@@ -90,6 +90,7 @@ type Store struct {
 	embedPool        *zrpc.Pool
 	tokenizerPool    *zrpc.Pool
 	defaultThreshold float64
+	cacheTTLSeconds  int
 }
 
 func waitReady(addr, role string) (*resp.Pool, error) {
@@ -98,13 +99,14 @@ func waitReady(addr, role string) (*resp.Pool, error) {
 	for i := 0; i < 15; i++ {
 		c, err := resp.Dial(addr)
 		if err == nil {
-			if pingErr := c.Ping(context.Background()); pingErr == nil {
-				pool.Put(c)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			pingErr := c.Ping(ctx)
+			cancel()
+			_ = c.Close()
+			if pingErr == nil {
 				return pool, nil
-			} else {
-				_ = c.Close()
-				lastErr = pingErr
 			}
+			lastErr = pingErr
 		} else {
 			lastErr = err
 		}
@@ -146,6 +148,9 @@ func NewStore(cfg Config) (*Store, error) {
 	if cfg.SemanticThreshold <= 0 || cfg.SemanticThreshold > 1 {
 		cfg.SemanticThreshold = 0.85
 	}
+	if cfg.CacheTTLSeconds == 0 {
+		cfg.CacheTTLSeconds = DefaultCacheTTLSeconds
+	}
 
 	masterPool, err := waitReady(cfg.MasterAddr, "master")
 	if err != nil {
@@ -170,12 +175,13 @@ func NewStore(cfg Config) (*Store, error) {
 		embedPool:        embedPool,
 		tokenizerPool:    tokenizerPool,
 		defaultThreshold: cfg.SemanticThreshold,
+		cacheTTLSeconds:  cfg.CacheTTLSeconds,
 	}, nil
 }
 
 // readClient 严格只从 Slave 获取读连接，不再回退到 Master
-func (s *Store) readClient() (*resp.Client, error) {
-	c := s.slavePool.Get()
+func (s *Store) readClient(ctx context.Context) (*resp.Client, error) {
+	c := s.slavePool.Get(ctx)
 	if c == nil {
 		return nil, fmt.Errorf("hyperkv: slave unavailable")
 	}
@@ -184,11 +190,11 @@ func (s *Store) readClient() (*resp.Client, error) {
 
 // HealthCheck 检查 Master 与 Slave 状态（双方均为强依赖）
 func (s *Store) HealthCheck(ctx context.Context) (masterOK, slaveOK bool) {
-	if mc := s.masterPool.Get(); mc != nil {
+	if mc := s.masterPool.Get(ctx); mc != nil {
 		masterOK = mc.Ping(ctx) == nil
 		s.masterPool.Put(mc)
 	}
-	if sc := s.slavePool.Get(); sc != nil {
+	if sc := s.slavePool.Get(ctx); sc != nil {
 		slaveOK = sc.Ping(ctx) == nil
 		s.slavePool.Put(sc)
 	}
@@ -247,12 +253,11 @@ func (s *Store) LookupCache(ctx context.Context, query string, enableCache, enab
 	if !enableCache || strings.TrimSpace(query) == "" {
 		return res, nil
 	}
-	rc, err := s.readClient()
+	rc, err := s.readClient(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer s.slavePool.Put(rc)
-	res.ReadNode = "slave"
 
 	// L1: 在从库 O(1) 精确命中
 	exactKey := BuildKey(query)
@@ -310,8 +315,8 @@ func (s *Store) LookupCache(ctx context.Context, query string, enableCache, enab
 	return res, nil
 }
 
-// SaveQAWithVector 将精确问答缓存与语义向量写入 Master（自动主从同步到 Slave）
-func (s *Store) SaveQAWithVector(ctx context.Context, semKey string, qa *CachedQA, vec []float32, enableSemantic bool) error {
+// SaveQAWithVector 将精确问答缓存与语义向量共享同一个 exactKey 写入 Master（SETEX/SET + VSET，避免双份 payload 并控制 TTL）
+func (s *Store) SaveQAWithVector(ctx context.Context, qa *CachedQA, vec []float32, enableSemantic bool) error {
 	if qa == nil || strings.TrimSpace(qa.Answer) == "" {
 		return nil
 	}
@@ -320,7 +325,7 @@ func (s *Store) SaveQAWithVector(ctx context.Context, semKey string, qa *CachedQ
 			vec = v
 		}
 	}
-	mc := s.masterPool.Get()
+	mc := s.masterPool.Get(ctx)
 	if mc == nil {
 		return fmt.Errorf("hyperkv: master unavailable")
 	}
@@ -330,15 +335,19 @@ func (s *Store) SaveQAWithVector(ctx context.Context, semKey string, qa *CachedQ
 	if err != nil {
 		return err
 	}
+	exactKey := BuildKey(qa.Question)
 	payload := string(bts)
-	if err := mc.Set(ctx, BuildKey(qa.Question), payload); err != nil {
-		return err
-	}
-	if len(vec) > 0 && semKey != "" {
-		if err := mc.Set(ctx, semKey, payload); err != nil {
+	if s.cacheTTLSeconds > 0 {
+		if err := mc.SetEx(ctx, exactKey, payload, s.cacheTTLSeconds); err != nil {
 			return err
 		}
-		if err := mc.VSet(ctx, semKey, vec); err != nil {
+	} else {
+		if err := mc.Set(ctx, exactKey, payload); err != nil {
+			return err
+		}
+	}
+	if len(vec) > 0 {
+		if err := mc.VSet(ctx, exactKey, vec); err != nil {
 			return err
 		}
 	}
@@ -351,7 +360,7 @@ func contextKey(key string) string {
 
 // GetContext 严格只从 Slave 读取多轮上下文节点，不回读 Master
 func (s *Store) GetContext(ctx context.Context, key string) (string, bool, error) {
-	rc, err := s.readClient()
+	rc, err := s.readClient(ctx)
 	if err != nil {
 		return "", false, err
 	}
@@ -368,7 +377,7 @@ func (s *Store) GetContext(ctx context.Context, key string) (string, bool, error
 
 // SetContext 将多轮上下文节点写入 Master（SETEX 带 TTL）
 func (s *Store) SetContext(ctx context.Context, key, value string, ttlSeconds int) error {
-	mc := s.masterPool.Get()
+	mc := s.masterPool.Get(ctx)
 	if mc == nil {
 		return fmt.Errorf("hyperkv: master unavailable")
 	}
@@ -381,7 +390,7 @@ func (s *Store) SaveChatRecord(ctx context.Context, rec *ChatRecord) (int64, err
 	if rec == nil {
 		return 0, nil
 	}
-	mc := s.masterPool.Get()
+	mc := s.masterPool.Get(ctx)
 	if mc == nil {
 		return 0, fmt.Errorf("hyperkv: master unavailable")
 	}
@@ -405,7 +414,7 @@ func (s *Store) SaveChatRecord(ctx context.Context, rec *ChatRecord) (int64, err
 
 // RecordCacheHit 在 Master 原子累加缓存命中与节省 Token 数
 func (s *Store) RecordCacheHit(ctx context.Context, isSemantic bool, savedTokens int) error {
-	mc := s.masterPool.Get()
+	mc := s.masterPool.Get(ctx)
 	if mc == nil {
 		return fmt.Errorf("hyperkv: master unavailable")
 	}
@@ -423,7 +432,7 @@ func (s *Store) RecordCacheHit(ctx context.Context, isSemantic bool, savedTokens
 
 // RecordLLMUsage 在 Master 原子累加 LLM 调用次数与消耗 Token 数
 func (s *Store) RecordLLMUsage(ctx context.Context, consumedTokens int) error {
-	mc := s.masterPool.Get()
+	mc := s.masterPool.Get(ctx)
 	if mc == nil {
 		return fmt.Errorf("hyperkv: master unavailable")
 	}
@@ -447,9 +456,9 @@ func getInt64FromClient(ctx context.Context, c *resp.Client, key string) int64 {
 	return n
 }
 
-// GetStats 从 Slave 读取实时统计快照
+// GetStats 严格从 Slave 读取实时统计快照（统计数据为亚毫秒级最终一致）
 func (s *Store) GetStats(ctx context.Context) (*StatsSnapshot, error) {
-	rc, err := s.readClient()
+	rc, err := s.readClient(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -458,7 +467,6 @@ func (s *Store) GetStats(ctx context.Context) (*StatsSnapshot, error) {
 	snap := &StatsSnapshot{
 		Product:        "HyperAI",
 		Engine:         "HyperKV (Master-Slave)",
-		ReadNode:       "slave",
 		TokensConsumed: getInt64FromClient(ctx, rc, keyTokensConsumed),
 		TokensSaved:    getInt64FromClient(ctx, rc, keyTokensSaved),
 		LLMCalls:       getInt64FromClient(ctx, rc, keyLLMCalls),

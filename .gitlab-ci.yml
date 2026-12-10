@@ -42,7 +42,7 @@ lint_python_services:
   stage: lint
   image: python:3.11-slim
   script:
-    - python3 -m py_compile tokenizer/tokenizer.py embedding/canonicalizer.py embedding/embedding.py
+    - python3 -m py_compile zrpc/zrpc_frame.py tokenizer/tokenizer.py embedding/canonicalizer.py embedding/embedding.py
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'

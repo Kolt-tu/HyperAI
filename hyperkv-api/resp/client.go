@@ -10,7 +10,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,8 +18,11 @@ import (
 var ErrNil = errors.New("hyperkv: nil")
 
 const (
-	defaultOpTimeout    = 5 * time.Second
-	kvIdleCheckInterval = 20 * time.Second
+	defaultOpTimeout       = 5 * time.Second
+	kvIdleCheckInterval    = 20 * time.Second
+	kvIdlePingTimeout      = 300 * time.Millisecond
+	kvDefaultMaxIdleConns  = 32
+	kvDefaultMaxActiveConn = 64
 )
 
 // VectorMatch 表示 HyperKV 原生 VSEARCH 返回的单条相似向量结果
@@ -283,21 +286,36 @@ func (c *Client) VSize(ctx context.Context) (int64, error) {
 	return strconv.ParseInt(res, 10, 64)
 }
 
-// Pool 基于 sync.Pool 复用面向 HyperKV 节点的长连接池
+// Pool 基于有界 channel + 信号量复用面向 HyperKV 节点的长连接池，限制最大空闲与并发连接数
 type Pool struct {
-	addr string
-	pool sync.Pool
+	addr   string
+	conns  chan *Client
+	sem    chan struct{}
+	closed atomic.Bool
 }
 
 // NewPool 创建指定节点地址的 RESP2 长连接池
 func NewPool(addr string) *Pool {
-	p := &Pool{addr: strings.TrimSpace(addr)}
-	p.pool = sync.Pool{
-		New: func() any {
-			return p.dialOrNil()
-		},
+	return &Pool{
+		addr:  strings.TrimSpace(addr),
+		conns: make(chan *Client, kvDefaultMaxIdleConns),
+		sem:   make(chan struct{}, kvDefaultMaxActiveConn),
 	}
-	return p
+}
+
+// Close 关闭连接池并排空释放所有空闲长连接
+func (p *Pool) Close() {
+	if p == nil || !p.closed.CompareAndSwap(false, true) {
+		return
+	}
+	for {
+		select {
+		case c := <-p.conns:
+			_ = c.Close()
+		default:
+			return
+		}
+	}
 }
 
 func (p *Pool) Addr() string {
@@ -315,34 +333,65 @@ func (p *Pool) dialOrNil() *Client {
 	return c
 }
 
-func (p *Pool) Get() *Client {
-	if p == nil || p.addr == "" {
+func (p *Pool) Get(ctx context.Context) *Client {
+	if p == nil || p.addr == "" || p.closed.Load() {
 		return nil
 	}
-	raw := p.pool.Get()
-	client, _ := raw.(*Client)
-	if client == nil || client.broken || client.conn == nil {
-		if client != nil {
-			_ = client.Close()
-		}
-		return p.dialOrNil()
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if time.Since(client.lastUsed) > kvIdleCheckInterval {
-		if client.Ping(context.Background()) != nil {
+	select {
+	case p.sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil
+	}
+
+	for {
+		select {
+		case client := <-p.conns:
+			if client == nil || client.broken || client.conn == nil {
+				if client != nil {
+					_ = client.Close()
+				}
+				continue
+			}
+			if time.Since(client.lastUsed) <= kvIdleCheckInterval {
+				return client
+			}
+			pingCtx, cancel := context.WithTimeout(ctx, kvIdlePingTimeout)
+			err := client.Ping(pingCtx)
+			cancel()
+			if err == nil {
+				return client
+			}
 			_ = client.Close()
-			return p.dialOrNil()
+		default:
+			c := p.dialOrNil()
+			if c == nil {
+				<-p.sem
+				return nil
+			}
+			return c
 		}
 	}
-	return client
 }
 
 func (p *Pool) Put(client *Client) {
 	if client == nil {
 		return
 	}
-	if p == nil || client.broken || client.conn == nil {
+	if p != nil {
+		defer func() {
+			<-p.sem
+		}()
+	}
+	if p == nil || p.closed.Load() || client.broken || client.conn == nil {
 		_ = client.Close()
 		return
 	}
-	p.pool.Put(client)
+	select {
+	case p.conns <- client:
+	default:
+		_ = client.Close()
+	}
 }

@@ -44,7 +44,8 @@ services:
   tokenizer:
     image: localhost/aichat/tokenizer:${IMAGE_TAG:-dev}
     build:
-      context: ../tokenizer
+      context: ..
+      dockerfile: tokenizer/Dockerfile
     healthcheck:
       test: ["CMD", "python", "-c", "import socket;socket.create_connection(('127.0.0.1',3002),2).close()"]
       interval: 10s
@@ -57,7 +58,8 @@ services:
   embedding:
     image: localhost/aichat/embedding:${IMAGE_TAG:-dev}
     build:
-      context: ../embedding
+      context: ..
+      dockerfile: embedding/Dockerfile
     healthcheck:
       test: ["CMD", "python", "-c", "import socket;socket.create_connection(('127.0.0.1',3003),2).close()"]
       interval: 10s

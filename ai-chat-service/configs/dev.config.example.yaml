@@ -6,9 +6,6 @@ log:
   level: "info"
   logPath: "runtime/logs/chat-service.log"
 chat:
-  api_key: "sk-mock-local-2026"
-  base_url: "http://127.0.0.1:8083/v1"
-  proxy_url: ""
   model: "deepseek-flash"
   max_tokens: 4096
   temperature: 0.8

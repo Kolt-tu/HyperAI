@@ -6,9 +6,6 @@ log:
   level: "${LOG_LEVEL}"
   logPath: "runtime/logs/chat-service.log"
 chat:
-  api_key: "${LLM_API_KEY}"
-  base_url: "${LLM_BASE_URL}"
-  proxy_url: "${LLM_PROXY_URL}"
   model: "${LLM_MODEL}"
   max_tokens: 16384
   temperature: 0.7

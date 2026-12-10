@@ -80,8 +80,8 @@ bash "$ROOT_DIR/scripts/render-config.sh" prod "$ENV_FILE"
 source "$STACK_DIR/configs/prod/.config_hashes.env"
 
 KVSTORE_TAG="$(service_tag kvstore)"
-TOKENIZER_TAG="$(service_tag tokenizer)"
-EMBEDDING_TAG="$(service_tag embedding)"
+TOKENIZER_TAG="$(service_tag tokenizer zrpc)"
+EMBEDDING_TAG="$(service_tag embedding zrpc)"
 HYPERKV_API_TAG="$(service_tag hyperkv-api zrpc)"
 FILTER_TAG="$(service_tag keywords-filter zrpc)"
 SERVICE_TAG="$(service_tag ai-chat-service zrpc)"
@@ -104,7 +104,7 @@ if [[ "$SKIP_BUILD" != "true" ]]; then
     fi
     echo "    [构建] ${img} ..."
     case "$svc" in
-      hyperkv-api|keywords-filter|ai-chat-service|ai-chat-backend)
+      tokenizer|embedding|hyperkv-api|keywords-filter|ai-chat-service|ai-chat-backend)
         docker build -t "$img" -f "$ROOT_DIR/${svc}/Dockerfile" "$ROOT_DIR"
         ;;
       *)

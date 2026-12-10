@@ -23,9 +23,6 @@ var (
 )
 
 type openaiConf struct {
-	ApiKey            string
-	BaseUrl           string
-	ProxyUrl          string
 	Model             string
 	MaxTokens         int
 	Temperature       float32
@@ -47,9 +44,6 @@ type app struct {
 
 func (s *chatService) newApp(in *proto.ChatCompletionRequest, contextCache chat_context.ContextCache) *app {
 	conf := &openaiConf{
-		ApiKey:            s.config.Chat.ApiKey,
-		BaseUrl:           s.config.Chat.BaseUrl,
-		ProxyUrl:          s.config.Chat.ProxyUrl,
 		Model:             s.config.Chat.Model,
 		MaxTokens:         s.config.Chat.MaxTokens,
 		Temperature:       s.config.Chat.Temperature,
@@ -101,7 +95,7 @@ func (s *chatService) newApp(in *proto.ChatCompletionRequest, contextCache chat_
 	}
 }
 
-func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream bool) (req *hyperkvapi.LLMChatRequest, tokens, currTokens int, currMessage openai.ChatCompletionMessage, err error) {
+func (a *app) buildChatCompletionRequest(ctx context.Context, in *proto.ChatCompletionRequest, stream bool) (req *hyperkvapi.LLMChatRequest, tokens, currTokens int, currMessage openai.ChatCompletionMessage, err error) {
 	currMessage = openai.ChatCompletionMessage{
 		Role:    openai.ChatMessageRoleUser,
 		Content: in.Message,
@@ -111,7 +105,7 @@ func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream
 		contextList = a.getContext(in.Pid)
 	}
 	var oaMsgs []openai.ChatCompletionMessage
-	tokens, currTokens, oaMsgs, err = a.rebuildMessages(contextList, currMessage)
+	tokens, currTokens, oaMsgs, err = a.rebuildMessages(ctx, contextList, currMessage)
 	if err != nil {
 		log.Error(err)
 		return
@@ -143,7 +137,7 @@ func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream
 	return
 }
 
-func (a *app) rebuildMessages(contextList []*chat_context.ChatMessage, currMessage openai.ChatCompletionMessage) (tokens, currTokens int, messages []openai.ChatCompletionMessage, err error) {
+func (a *app) rebuildMessages(ctx context.Context, contextList []*chat_context.ChatMessage, currMessage openai.ChatCompletionMessage) (tokens, currTokens int, messages []openai.ChatCompletionMessage, err error) {
 	var sysMessage openai.ChatCompletionMessage
 	botTokens := 0
 	if a.openaiConf.BotDesc != "" {
@@ -155,7 +149,7 @@ func (a *app) rebuildMessages(contextList []*chat_context.ChatMessage, currMessa
 		if cached, ok := botDescTokenCache.Load(cacheKey); ok {
 			botTokens = cached.(int)
 		} else {
-			botTokens, err = hyperkvapi.GetTokens(&sysMessage, a.openaiConf.Model)
+			botTokens, err = hyperkvapi.GetTokens(ctx, &sysMessage, a.openaiConf.Model)
 			if err != nil {
 				log.Error(err)
 				return
@@ -165,7 +159,7 @@ func (a *app) rebuildMessages(contextList []*chat_context.ChatMessage, currMessa
 	}
 
 	messages = []openai.ChatCompletionMessage{currMessage}
-	currTokens, err = hyperkvapi.GetTokens(&currMessage, a.openaiConf.Model)
+	currTokens, err = hyperkvapi.GetTokens(ctx, &currMessage, a.openaiConf.Model)
 	if err != nil {
 		log.Error(err)
 		return

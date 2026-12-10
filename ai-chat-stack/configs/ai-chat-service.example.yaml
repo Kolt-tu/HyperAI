@@ -6,9 +6,6 @@ log:
   level: "info"
   logPath: "runtime/logs/chat-service.log"
 chat:
-  api_key: "REPLACE_WITH_RELAY_API_KEY"
-  base_url: "https://codeapi.icu/v1"
-  proxy_url: ""
   model: "deepseek-flash"
   max_tokens: 16384
   temperature: 0.7

@@ -45,7 +45,6 @@ type ChatRecord struct {
 type StatsSnapshot struct {
 	Product        string  `json:"product"`
 	Engine         string  `json:"engine"`
-	ReadNode       string  `json:"read_node"`
 	TokensConsumed int64   `json:"tokens_consumed"`
 	TokensSaved    int64   `json:"tokens_saved"`
 	TokenSaveRate  float64 `json:"token_save_rate"`
@@ -62,7 +61,6 @@ type LookupResult struct {
 	Hit        bool      `json:"hit"`
 	IsSemantic bool      `json:"is_semantic"`
 	Similarity float32   `json:"similarity"`
-	ReadNode   string    `json:"read_node"`
 	Vector     []float32 `json:"vector,omitempty"`
 	QA         *CachedQA `json:"qa,omitempty"`
 }
@@ -229,14 +227,12 @@ func LookupCache(ctx context.Context, query string, enableCache, enableSemantic 
 }
 
 // SaveCache 请求 cache-system 生成缺失向量并写入 HyperKV Master（同步到 Slave）
-func SaveCache(ctx context.Context, semKey string, qa *CachedQA, vec []float32, enableSemantic bool) error {
+func SaveCache(ctx context.Context, qa *CachedQA, vec []float32, enableSemantic bool) error {
 	req := struct {
-		SemKey         string    `json:"sem_key"`
 		QA             *CachedQA `json:"qa"`
 		Vector         []float32 `json:"vector,omitempty"`
 		EnableSemantic bool      `json:"enable_semantic"`
 	}{
-		SemKey:         semKey,
 		QA:             qa,
 		Vector:         vec,
 		EnableSemantic: enableSemantic,
@@ -245,9 +241,14 @@ func SaveCache(ctx context.Context, semKey string, qa *CachedQA, vec []float32, 
 }
 
 // GetTokens 通过 cache-system 调用内部 tokenizer 服务计算 Token 数
-func GetTokens(msg *openai.ChatCompletionMessage, model string) (int, error) {
+func GetTokens(ctx context.Context, msg *openai.ChatCompletionMessage, model string) (int, error) {
 	if msg == nil {
 		return 0, nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
 	}
 	req := struct {
 		Role    string `json:"role"`
@@ -263,7 +264,7 @@ func GetTokens(msg *openai.ChatCompletionMessage, model string) (int, error) {
 	var out struct {
 		NumTokens int `json:"num_tokens"`
 	}
-	if err := doJSON(context.Background(), http.MethodPost, "/v1/tokens", req, &out); err != nil {
+	if err := doJSON(ctx, http.MethodPost, "/v1/tokens", req, &out); err != nil {
 		return 0, err
 	}
 	return out.NumTokens, nil

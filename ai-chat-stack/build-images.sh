@@ -42,7 +42,7 @@ for svc in "${TARGETS[@]}"; do
       fi
       echo ">>> [$IDX/$TOTAL] 构建 ${IMG} ..."
       case "$svc" in
-        hyperkv-api|keywords-filter|ai-chat-service|ai-chat-backend)
+        tokenizer|embedding|hyperkv-api|keywords-filter|ai-chat-service|ai-chat-backend)
           docker build -t "${IMG}" -f "$ROOT_DIR/${svc}/Dockerfile" "$ROOT_DIR"
           ;;
         *)

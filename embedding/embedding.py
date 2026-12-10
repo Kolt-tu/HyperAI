@@ -2,13 +2,18 @@ import json
 import os
 import socket
 import socketserver
-import struct
+import sys
 import traceback
-import zlib
 
 import numpy as np
 
 from canonicalizer import canonicalize_text
+
+try:
+    from zrpc_frame import read_frame, write_frame
+except ImportError:
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "zrpc")))
+    from zrpc_frame import read_frame, write_frame
 
 # 本地离线 ONNX 中文语义向量引擎（BAAI/bge-small-zh-v1.5 INT8 量化版，512 维）
 MODEL_DIR = os.environ.get("EMBED_MODEL_DIR", "/app/models/bge-small-zh-v1.5")
@@ -17,11 +22,6 @@ _embed_session = None
 _embed_tokenizer = None
 _embed_input_names = set()
 _embed_backend = ""
-
-HDR = struct.Struct("<IH")  # 对齐 Go zRPC 帧头: [CRC32 u32_le][Length u16_le]
-EXT = struct.Struct("<I")   # payload >= 0xFFFF 时追加 4 字节扩展长度
-EXT_SENTINEL = 0xFFFF
-MAX_FRAME = 32 * 1024 * 1024
 
 
 def _init_embedder():
@@ -77,33 +77,6 @@ def embed_text(text: str):
     if norm > 1e-12:
         cls_vec = cls_vec / norm
     return [round(float(x), 6) for x in cls_vec.tolist()], canonical
-
-
-def _read_exact(rfile, n: int) -> bytes:
-    buf = rfile.read(n)
-    if buf is None or len(buf) < n:
-        raise ConnectionError("peer closed")
-    return buf
-
-
-def read_frame(rfile) -> bytes:
-    crc, n = HDR.unpack(_read_exact(rfile, HDR.size))
-    if n == EXT_SENTINEL:
-        (n,) = EXT.unpack(_read_exact(rfile, EXT.size))
-    if n > MAX_FRAME:
-        raise ValueError(f"invalid frame length {n}")
-    payload = _read_exact(rfile, n) if n else b""
-    if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
-        raise ValueError("crc32 mismatch")
-    return payload
-
-
-def write_frame(wfile, payload: bytes):
-    n = len(payload)
-    crc = zlib.crc32(payload) & 0xFFFFFFFF
-    hdr = HDR.pack(crc, n) if n < EXT_SENTINEL else HDR.pack(crc, EXT_SENTINEL) + EXT.pack(n)
-    wfile.write(hdr + payload)
-    wfile.flush()
 
 
 class ZRPCHandler(socketserver.StreamRequestHandler):

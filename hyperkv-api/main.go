@@ -73,6 +73,7 @@ func main() {
 		EmbeddingAddr:     envOr("EMBEDDING_ADDR", "embedding:3003"),
 		TokenizerAddr:     envOr("TOKENIZER_ADDR", "tokenizer:3002"),
 		SemanticThreshold: envFloat("SEMANTIC_THRESHOLD", 0.85),
+		CacheTTLSeconds:   envInt("CACHE_TTL_SECONDS", cache.DefaultCacheTTLSeconds),
 	}
 
 	store, err := cache.NewStore(cfg)
@@ -129,13 +130,12 @@ func main() {
 	})
 
 	type saveReq struct {
-		SemKey         string          `json:"sem_key"`
 		QA             *cache.CachedQA `json:"qa"`
 		Vector         []float32       `json:"vector"`
 		EnableSemantic bool            `json:"enable_semantic"`
 	}
 	handleJSON(mux, "/v1/cache/save", func(ctx context.Context, req saveReq) (map[string]bool, error) {
-		if err := store.SaveQAWithVector(ctx, req.SemKey, req.QA, req.Vector, req.EnableSemantic); err != nil {
+		if err := store.SaveQAWithVector(ctx, req.QA, req.Vector, req.EnableSemantic); err != nil {
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, nil

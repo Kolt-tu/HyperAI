@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sashabaranov/go-openai"
@@ -220,9 +221,26 @@ func (c *Client) ChatStream(ctx context.Context, req *ChatRequest, onChunk func(
 	if strings.TrimSpace(c.cfg.APIKey) == "" {
 		return fmt.Errorf("LLM_API_KEY not configured in hyperkv-api")
 	}
+	idleTimeout := time.Duration(c.cfg.DefaultStreamIdleTimeout) * time.Second
+	if idleTimeout <= 0 {
+		idleTimeout = 90 * time.Second
+	}
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
+
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(idleTimeout, func() {
+		timedOut.Store(true)
+		streamCancel()
+	})
+	defer timer.Stop()
+
 	oaReq := c.buildOpenAIRequest(req, true)
-	stream, err := c.openaiClient.CreateChatCompletionStream(ctx, oaReq)
+	stream, err := c.openaiClient.CreateChatCompletionStream(streamCtx, oaReq)
 	if err != nil {
+		if timedOut.Load() {
+			return fmt.Errorf("llm stream idle timeout (%s)", idleTimeout)
+		}
 		return err
 	}
 	defer stream.Close()
@@ -233,8 +251,12 @@ func (c *Client) ChatStream(ctx context.Context, req *ChatRequest, onChunk func(
 			return nil
 		}
 		if err != nil {
+			if timedOut.Load() {
+				return fmt.Errorf("llm stream idle timeout (%s)", idleTimeout)
+			}
 			return err
 		}
+		timer.Reset(idleTimeout)
 		chunk := StreamChunk{
 			ID:    resp.ID,
 			Model: resp.Model,

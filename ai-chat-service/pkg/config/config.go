@@ -17,9 +17,6 @@ type Config struct {
 		LogPath string `mapstructure:"logPath"`
 	} `mapstructure:"log"`
 	Chat struct {
-		ApiKey            string  `mapstructure:"api_key"`
-		BaseUrl           string  `mapstructure:"base_url"`
-		ProxyUrl          string  `mapstructure:"proxy_url"`
 		Model             string  `mapstructure:"model"`
 		MaxTokens         int     `mapstructure:"max_tokens"`
 		Temperature       float32 `mapstructure:"temperature"`

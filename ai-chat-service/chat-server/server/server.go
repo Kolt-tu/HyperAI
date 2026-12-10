@@ -40,15 +40,15 @@ func NewChatService(cnf *config.Config, busMetrics *metrics_bus.BusMetrics) Chat
 	}
 }
 
-func estimateSavedTokens(qa *hyperkvapi.CachedQA, question, model string) int {
+func estimateSavedTokens(ctx context.Context, qa *hyperkvapi.CachedQA, question, model string) int {
 	if qa != nil && qa.TotalTokens > 0 {
 		return qa.TotalTokens
 	}
 	if qa == nil {
 		return 0
 	}
-	qt, _ := hyperkvapi.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: question}, model)
-	at, _ := hyperkvapi.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: qa.Answer}, model)
+	qt, _ := hyperkvapi.GetTokens(ctx, &openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: question}, model)
+	at, _ := hyperkvapi.GetTokens(ctx, &openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: qa.Answer}, model)
 	total := qt + at
 	if total <= 0 {
 		total = len([]rune(question)) + len([]rune(qa.Answer))
@@ -93,14 +93,16 @@ func (s *chatService) saveTurnContextAsync(in *proto.ChatCompletionRequest, resu
 		return
 	}
 	go func() {
+		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer bgCancel()
 		if currTokens == 0 {
-			currTokens, _ = hyperkvapi.GetTokens(&currMsg, model)
+			currTokens, _ = hyperkvapi.GetTokens(bgCtx, &currMsg, model)
 		}
 		replyMsg := openai.ChatCompletionMessage{
 			Role:    openai.ChatMessageRoleAssistant,
 			Content: replyContent,
 		}
-		replyTokens, err := hyperkvapi.GetTokens(&replyMsg, model)
+		replyTokens, err := hyperkvapi.GetTokens(bgCtx, &replyMsg, model)
 		if err != nil {
 			log.Error("计算回答 Token 失败: ", err)
 		}
@@ -158,8 +160,7 @@ func (s *chatService) persistQAAsync(a *app, question, cacheQuery, answer string
 				Model:            model,
 				CreatedAt:        time.Now().Unix(),
 			}
-			semKey := "sem:" + uuid.New().String()
-			if err := hyperkvapi.SaveCache(ctx, semKey, qa, queryVec, s.config.KVStore.EnableSemantic); err != nil {
+			if err := hyperkvapi.SaveCache(ctx, qa, queryVec, s.config.KVStore.EnableSemantic); err != nil {
 				log.Error("写入 cache-system 缓存与向量失败: ", err)
 			}
 		}
@@ -245,7 +246,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	cacheQuery, allowCache := s.resolveCacheQuery(app, in)
 	if allowCache {
 		if cached, isSem, sim, qvec, hit := s.lookupCache(ctx, cacheQuery); hit {
-			saved := estimateSavedTokens(cached, in.Message, app.openaiConf.Model)
+			saved := estimateSavedTokens(ctx, cached, in.Message, app.openaiConf.Model)
 			_ = hyperkvapi.RecordCacheHit(ctx, isSem, saved)
 			if isSem {
 				s.busMetrics.SemanticCacheHitsTotalCounter.Inc()
@@ -270,7 +271,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 		}
 	}
 
-	req, reqTokens, currTokens, currMessage, err := app.buildChatCompletionRequest(in, false)
+	req, reqTokens, currTokens, currMessage, err := app.buildChatCompletionRequest(ctx, in, false)
 	if err != nil {
 		s.busMetrics.ErrQuestionsTotalCounter.Inc()
 		return nil, err
@@ -286,7 +287,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	answer := resp.Content
 	replyTokens := 0
 	if strings.TrimSpace(answer) != "" {
-		replyTokens, _ = hyperkvapi.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: answer}, app.openaiConf.Model)
+		replyTokens, _ = hyperkvapi.GetTokens(ctx, &openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: answer}, app.openaiConf.Model)
 	}
 	consumed := reqTokens + replyTokens
 	_ = hyperkvapi.RecordLLMUsage(ctx, consumed)
@@ -349,7 +350,7 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	cacheQuery, allowCache := s.resolveCacheQuery(app, in)
 	if allowCache {
 		if cached, isSem, sim, qvec, hit := s.lookupCache(reqCtx, cacheQuery); hit {
-			saved := estimateSavedTokens(cached, in.Message, app.openaiConf.Model)
+			saved := estimateSavedTokens(reqCtx, cached, in.Message, app.openaiConf.Model)
 			_ = hyperkvapi.RecordCacheHit(reqCtx, isSem, saved)
 			if isSem {
 				s.busMetrics.SemanticCacheHitsTotalCounter.Inc()
@@ -379,7 +380,7 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 		}
 	}
 
-	req, reqTokens, currTokens, currMessage, err := app.buildChatCompletionRequest(in, true)
+	req, reqTokens, currTokens, currMessage, err := app.buildChatCompletionRequest(reqCtx, in, true)
 	if err != nil {
 		s.busMetrics.ErrQuestionsTotalCounter.Inc()
 		return err
@@ -471,9 +472,12 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 		return nil
 	}
 
+	bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer bgCancel()
+
 	// 使用 cache-system 计算真实问答 Token（仅 ~8-20ms），
 	// 避免部分中转站通道在服务端注入数千 token 隐藏系统提示词导致 usage.PromptTokens 虚高失真
-	replyTokens, err := hyperkvapi.GetTokens(&openai.ChatCompletionMessage{
+	replyTokens, err := hyperkvapi.GetTokens(bgCtx, &openai.ChatCompletionMessage{
 		Role:    openai.ChatMessageRoleAssistant,
 		Content: completionContent,
 	}, app.openaiConf.Model)
@@ -487,8 +491,6 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	consumed := reqTokens + replyTokens
 	_ = usageTotal
 
-	bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer bgCancel()
 	_ = hyperkvapi.RecordLLMUsage(bgCtx, consumed)
 	s.busMetrics.TokensConsumedTotalCounter.Add(float64(consumed))
 

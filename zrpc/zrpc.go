@@ -21,9 +21,12 @@ const (
 	HeaderSize        = 6
 	extLengthSentinel = uint16(0xFFFF)
 	maxFrameSize      = 32 * 1024 * 1024
-	defaultDialTimeout = 5 * time.Second
-	defaultUnaryTimeout = 10 * time.Second
-	idlePingInterval   = 20 * time.Second
+	defaultDialTimeout    = 5 * time.Second
+	defaultUnaryTimeout   = 10 * time.Second
+	idlePingInterval      = 20 * time.Second
+	idlePingTimeout       = 300 * time.Millisecond
+	defaultMaxIdleConns   = 32
+	defaultMaxActiveConns = 64
 )
 
 // RequestEnvelope zRPC 请求信封（对齐 9.2-zrpc: method / params / callerid，扩展 token 鉴权）
@@ -321,18 +324,42 @@ func (c *pooledConn) close() {
 	}
 }
 
-// Pool 基于 sync.Pool 复用面向 zRPC 服务端的 TCP 长连接
+// Pool 基于有界 channel + 信号量复用面向 zRPC 服务端的 TCP 长连接，限制最大空闲与并发连接数
 type Pool struct {
-	addr string
-	pool sync.Pool
+	addr   string
+	conns  chan *pooledConn
+	sem    chan struct{}
+	closed atomic.Bool
 }
 
 func NewPool(addr string) *Pool {
-	return &Pool{addr: strings.TrimSpace(addr)}
+	return &Pool{
+		addr:  strings.TrimSpace(addr),
+		conns: make(chan *pooledConn, defaultMaxIdleConns),
+		sem:   make(chan struct{}, defaultMaxActiveConns),
+	}
 }
 
-func (p *Pool) dial() (*pooledConn, error) {
-	conn, err := net.DialTimeout("tcp", p.addr, defaultDialTimeout)
+// Close 关闭连接池并排空释放所有空闲长连接
+func (p *Pool) Close() {
+	if p == nil || !p.closed.CompareAndSwap(false, true) {
+		return
+	}
+	for {
+		select {
+		case pc := <-p.conns:
+			pc.close()
+		default:
+			return
+		}
+	}
+}
+
+func (p *Pool) dial(ctx context.Context) (*pooledConn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	conn, err := (&net.Dialer{Timeout: defaultDialTimeout}).DialContext(ctx, "tcp", p.addr)
 	if err != nil {
 		return nil, err
 	}
@@ -346,29 +373,67 @@ func (p *Pool) dial() (*pooledConn, error) {
 	}, nil
 }
 
-func (p *Pool) get() (*pooledConn, error) {
-	raw := p.pool.Get()
-	if pc, ok := raw.(*pooledConn); ok && pc != nil && !pc.broken && pc.conn != nil {
-		if time.Since(pc.lastUsed) <= idlePingInterval {
-			return pc, nil
-		}
-		if err := p.callOnConn(context.Background(), pc, "Health", "", nil, nil); err == nil {
-			return pc, nil
-		}
-		pc.close()
+func (p *Pool) get(ctx context.Context) (*pooledConn, error) {
+	if p == nil || p.addr == "" {
+		return nil, errors.New("zrpc: pool address is empty")
 	}
-	return p.dial()
+	if p.closed.Load() {
+		return nil, errors.New("zrpc: pool closed")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case p.sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	for {
+		select {
+		case pc := <-p.conns:
+			if pc == nil || pc.broken || pc.conn == nil {
+				pc.close()
+				continue
+			}
+			if time.Since(pc.lastUsed) <= idlePingInterval {
+				return pc, nil
+			}
+			pingCtx, cancel := context.WithTimeout(ctx, idlePingTimeout)
+			err := p.callOnConn(pingCtx, pc, "Health", "", nil, nil)
+			cancel()
+			if err == nil {
+				return pc, nil
+			}
+			pc.close()
+		default:
+			pc, err := p.dial(ctx)
+			if err != nil {
+				<-p.sem
+				return nil, err
+			}
+			return pc, nil
+		}
+	}
 }
 
+// put 归还连接（必须与成功的 get 一一配对以释放信号量配额）
 func (p *Pool) put(pc *pooledConn) {
-	if pc == nil {
+	if p == nil {
 		return
 	}
-	if pc.broken || pc.conn == nil {
+	defer func() {
+		<-p.sem
+	}()
+	if p.closed.Load() || pc == nil || pc.broken || pc.conn == nil {
 		pc.close()
 		return
 	}
-	p.pool.Put(pc)
+	select {
+	case p.conns <- pc:
+	default:
+		pc.close()
+	}
 }
 
 func (p *Pool) callOnConn(ctx context.Context, pc *pooledConn, method, token string, params any, resultOut any) error {
@@ -427,21 +492,26 @@ func (p *Pool) Call(ctx context.Context, method, token string, params any, resul
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	pc, err := p.get()
+	pc, err := p.get(ctx)
 	if err != nil {
 		return err
 	}
+	active := pc
+	defer func() {
+		p.put(active)
+	}()
+
 	err = p.callOnConn(ctx, pc, method, token, params, resultOut)
 	if err != nil && pc.broken {
-		p.put(pc)
-		pc2, dialErr := p.dial()
+		pc.close()
+		active = nil
+		pc2, dialErr := p.dial(ctx)
 		if dialErr != nil {
 			return dialErr
 		}
-		defer p.put(pc2)
+		active = pc2
 		return p.callOnConn(ctx, pc2, method, token, params, resultOut)
 	}
-	p.put(pc)
 	return err
 }
 
