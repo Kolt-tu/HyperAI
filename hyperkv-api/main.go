@@ -39,7 +39,7 @@ func main() {
 	cfg := cache.Config{
 		MasterAddr:        envOr("MASTER_ADDR", "kvstore:2000"),
 		SlaveAddr:         envOr("SLAVE_ADDR", "kvstore-slave:2000"),
-		EmbeddingURL:      envOr("EMBEDDING_URL", "http://embedding:3003"),
+		EmbeddingAddr:     envOr("EMBEDDING_ADDR", "embedding:3003"),
 		TokenizerURL:      envOr("TOKENIZER_URL", "http://tokenizer:3002"),
 		SemanticThreshold: envFloat("SEMANTIC_THRESHOLD", 0.85),
 	}
@@ -52,23 +52,29 @@ func main() {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		masterOK, slaveState := store.HealthCheck(r.Context())
-		if !masterOK {
+		masterOK, slaveOK := store.HealthCheck(r.Context())
+		nodeStatus := func(ok bool) string {
+			if ok {
+				return "ok"
+			}
+			return "down"
+		}
+		if !masterOK || !slaveOK {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"status": "degraded",
-				"master": "down",
-				"slave":  slaveState,
+				"status": "down",
+				"master": nodeStatus(masterOK),
+				"slave":  nodeStatus(slaveOK),
 			})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status": "ok",
 			"master": "ok",
-			"slave":  slaveState,
+			"slave":  "ok",
 		})
 	})
 
-	// POST /v1/cache/lookup （Slave L1 GET + ONNX /embed + Slave L2 VSEARCH）
+	// POST /v1/cache/lookup （Slave L1 GET + ONNX zRPC Embed + Slave L2 VSEARCH）
 	mux.HandleFunc("/v1/cache/lookup", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -253,8 +259,8 @@ func main() {
 		writeJSON(w, http.StatusOK, snap)
 	})
 
-	fmt.Printf("HyperKV-API (cache-system) 已启动: %s (写Master=%s, 读Slave=%s, ONNX=%s, Tokenizer=%s)\n",
-		listenAddr, cfg.MasterAddr, cfg.SlaveAddr, cfg.EmbeddingURL, cfg.TokenizerURL)
+	fmt.Printf("HyperKV-API (cache-system) 已启动: %s (写Master=%s, 读Slave=%s, ONNX-zRPC=%s, Tokenizer=%s)\n",
+		listenAddr, cfg.MasterAddr, cfg.SlaveAddr, cfg.EmbeddingAddr, cfg.TokenizerURL)
 	srv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           mux,

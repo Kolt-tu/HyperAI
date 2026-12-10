@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 WORKDIR /app
 
-# 安装 curl 用于 Docker Swarm healthcheck 与下载离线量化向量模型
+# 安装 curl 仅用于下载离线量化向量模型
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
@@ -17,8 +17,7 @@ RUN mkdir -p /app/models/bge-small-zh-v1.5 \
        -o /app/models/bge-small-zh-v1.5/tokenizer.json
 
 COPY canonicalizer.py embedding.py /app/
-# 容器内改为监听 0.0.0.0 供 Swarm 内网服务访问
-RUN sed -i 's/host="127.0.0.1"/host="0.0.0.0"/' /app/embedding.py
+ENV EMBED_HOST=0.0.0.0 EMBED_PORT=3003
 
 EXPOSE 3003
 CMD ["python", "embedding.py"]

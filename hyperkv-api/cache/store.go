@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hyperkv-api/resp"
+	"hyperkv-api/zrpc"
 	"net/http"
 	"strconv"
 	"strings"
@@ -78,41 +79,31 @@ type LookupResult struct {
 type Config struct {
 	MasterAddr        string
 	SlaveAddr         string
-	EmbeddingURL      string
+	EmbeddingAddr     string
 	TokenizerURL      string
 	SemanticThreshold float64
 }
 
 // Store 封装 cache-system：Master 写（SET + VSET 向量同步）、Slave 读（GET + VSEARCH 语义检索），
-// 并协调内部 ONNX Embedding 与 Tokenizer 微服务
+// 并协调内部 ONNX Embedding (zRPC) 与 Tokenizer 微服务
 type Store struct {
 	masterPool       *resp.Pool
 	slavePool        *resp.Pool
-	embeddingURL     string
+	embedPool        *zrpc.Pool
 	tokenizerURL     string
 	defaultThreshold float64
 	httpClient       *http.Client
 }
 
-// NewStore 初始化主从读写分离连接池（启动时重试等待 Master 就绪）
-func NewStore(cfg Config) (*Store, error) {
-	if strings.TrimSpace(cfg.MasterAddr) == "" {
-		return nil, fmt.Errorf("master addr cannot be empty")
-	}
-	if cfg.SemanticThreshold <= 0 || cfg.SemanticThreshold > 1 {
-		cfg.SemanticThreshold = 0.85
-	}
-
-	masterPool := resp.NewPool(cfg.MasterAddr)
+func waitReady(addr, role string) (*resp.Pool, error) {
+	pool := resp.NewPool(addr)
 	var lastErr error
-	ready := false
 	for i := 0; i < 15; i++ {
-		c, err := resp.Dial(cfg.MasterAddr)
+		c, err := resp.Dial(addr)
 		if err == nil {
 			if pingErr := c.Ping(context.Background()); pingErr == nil {
-				masterPool.Put(c)
-				ready = true
-				break
+				pool.Put(c)
+				return pool, nil
 			} else {
 				_ = c.Close()
 				lastErr = pingErr
@@ -122,19 +113,37 @@ func NewStore(cfg Config) (*Store, error) {
 		}
 		time.Sleep(1 * time.Second)
 	}
-	if !ready {
-		return nil, fmt.Errorf("hyperkv master connect failed (%s): %w", cfg.MasterAddr, lastErr)
+	return nil, fmt.Errorf("hyperkv %s connect failed (%s): %w", role, addr, lastErr)
+}
+
+// NewStore 初始化主从读写分离连接池（Master 与 Slave 均为强依赖，启动时等待就绪）
+func NewStore(cfg Config) (*Store, error) {
+	if strings.TrimSpace(cfg.MasterAddr) == "" {
+		return nil, fmt.Errorf("master addr cannot be empty")
+	}
+	if strings.TrimSpace(cfg.SlaveAddr) == "" {
+		return nil, fmt.Errorf("slave addr cannot be empty")
+	}
+	if strings.TrimSpace(cfg.EmbeddingAddr) == "" {
+		return nil, fmt.Errorf("embedding addr cannot be empty")
+	}
+	if cfg.SemanticThreshold <= 0 || cfg.SemanticThreshold > 1 {
+		cfg.SemanticThreshold = 0.85
 	}
 
-	var slavePool *resp.Pool
-	if strings.TrimSpace(cfg.SlaveAddr) != "" {
-		slavePool = resp.NewPool(cfg.SlaveAddr)
+	masterPool, err := waitReady(cfg.MasterAddr, "master")
+	if err != nil {
+		return nil, err
+	}
+	slavePool, err := waitReady(cfg.SlaveAddr, "slave")
+	if err != nil {
+		return nil, err
 	}
 
 	return &Store{
 		masterPool:       masterPool,
 		slavePool:        slavePool,
-		embeddingURL:     strings.TrimRight(cfg.EmbeddingURL, "/"),
+		embedPool:        zrpc.NewPool(cfg.EmbeddingAddr),
 		tokenizerURL:     strings.TrimRight(cfg.TokenizerURL, "/"),
 		defaultThreshold: cfg.SemanticThreshold,
 		httpClient: &http.Client{
@@ -148,38 +157,26 @@ func NewStore(cfg Config) (*Store, error) {
 	}, nil
 }
 
-// readClient 优先获取从库读连接；若从库未配置或不可用，透明降级为主库连接
-func (s *Store) readClient() (*resp.Pool, *resp.Client, string) {
-	if s.slavePool != nil {
-		if c := s.slavePool.Get(); c != nil {
-			return s.slavePool, c, "slave"
-		}
+// readClient 严格只从 Slave 获取读连接，不再回退到 Master
+func (s *Store) readClient() (*resp.Client, error) {
+	c := s.slavePool.Get()
+	if c == nil {
+		return nil, fmt.Errorf("hyperkv: slave unavailable")
 	}
-	if c := s.masterPool.Get(); c != nil {
-		return s.masterPool, c, "master-fallback"
-	}
-	return nil, nil, ""
+	return c, nil
 }
 
-// HealthCheck 检查 Master（强依赖）与 Slave（弱依赖）状态
-func (s *Store) HealthCheck(ctx context.Context) (masterOK bool, slaveState string) {
-	mc := s.masterPool.Get()
-	if mc != nil {
+// HealthCheck 检查 Master 与 Slave 状态（双方均为强依赖）
+func (s *Store) HealthCheck(ctx context.Context) (masterOK, slaveOK bool) {
+	if mc := s.masterPool.Get(); mc != nil {
 		masterOK = mc.Ping(ctx) == nil
 		s.masterPool.Put(mc)
 	}
-	if s.slavePool == nil {
-		slaveState = "disabled"
-	} else {
-		sc := s.slavePool.Get()
-		if sc != nil && sc.Ping(ctx) == nil {
-			slaveState = "ok"
-		} else {
-			slaveState = "degraded"
-		}
+	if sc := s.slavePool.Get(); sc != nil {
+		slaveOK = sc.Ping(ctx) == nil
 		s.slavePool.Put(sc)
 	}
-	return masterOK, slaveState
+	return masterOK, slaveOK
 }
 
 func decodeCachedQA(raw string) *CachedQA {
@@ -193,36 +190,18 @@ func decodeCachedQA(raw string) *CachedQA {
 }
 
 func (s *Store) GetEmbedding(ctx context.Context, text string) ([]float32, error) {
-	if s.embeddingURL == "" {
-		return nil, fmt.Errorf("embedding url not configured")
-	}
-	body, err := json.Marshal(map[string]string{"text": text})
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.embeddingURL+"/embed", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	rsp, err := s.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer rsp.Body.Close()
-
-	var parsed struct {
-		Code   int       `json:"code"`
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var out struct {
 		Vector []float32 `json:"vector"`
-		Msg    string    `json:"msg"`
 	}
-	if err := json.NewDecoder(rsp.Body).Decode(&parsed); err != nil {
-		return nil, err
+	if err := s.embedPool.Call(ctx, "Embed", "", map[string]string{"text": text}, &out); err != nil {
+		return nil, fmt.Errorf("embedding zrpc: %w", err)
 	}
-	if parsed.Code != 200 || len(parsed.Vector) == 0 {
-		return nil, fmt.Errorf("embedding error: %s", parsed.Msg)
+	if len(out.Vector) == 0 {
+		return nil, fmt.Errorf("embedding: empty vector")
 	}
-	return parsed.Vector, nil
+	return out.Vector, nil
 }
 
 func (s *Store) GetTokens(ctx context.Context, role, content, name, model string) (int, error) {
@@ -271,12 +250,12 @@ func (s *Store) LookupCache(ctx context.Context, query string, enableCache, enab
 	if !enableCache || strings.TrimSpace(query) == "" {
 		return res, nil
 	}
-	rPool, rc, node := s.readClient()
-	if rc == nil {
-		return nil, fmt.Errorf("hyperkv: no read node available")
+	rc, err := s.readClient()
+	if err != nil {
+		return nil, err
 	}
-	defer rPool.Put(rc)
-	res.ReadNode = node
+	defer s.slavePool.Put(rc)
+	res.ReadNode = "slave"
 
 	// L1: 在从库 O(1) 精确命中
 	exactKey := BuildKey(query)
@@ -299,7 +278,7 @@ func (s *Store) LookupCache(ctx context.Context, query string, enableCache, enab
 
 	vec, err := s.GetEmbedding(ctx, NormalizeQuestion(query))
 	if err != nil {
-		return res, nil // Embedding 异常降级走 LLM，不阻断对话
+		return res, nil // Embedding 异常仅跳过语义检索走 LLM，不阻断对话
 	}
 	res.Vector = vec
 
@@ -371,33 +350,21 @@ func contextKey(key string) string {
 	return ContextPrefix + key
 }
 
-// GetContext 从 Slave 读取多轮上下文节点（未命中时回读 Master 避免异步复制极短窗口遗漏）
+// GetContext 严格只从 Slave 读取多轮上下文节点，不回读 Master
 func (s *Store) GetContext(ctx context.Context, key string) (string, bool, error) {
-	fullKey := contextKey(key)
-	rPool, rc, node := s.readClient()
-	if rc != nil {
-		val, err := rc.Get(ctx, fullKey)
-		rPool.Put(rc)
-		if err == nil {
-			return val, true, nil
-		}
-		if err != resp.ErrNil {
-			return "", false, err
-		}
+	rc, err := s.readClient()
+	if err != nil {
+		return "", false, err
 	}
-	if node == "slave" {
-		if mc := s.masterPool.Get(); mc != nil {
-			val, err := mc.Get(ctx, fullKey)
-			s.masterPool.Put(mc)
-			if err == nil {
-				return val, true, nil
-			}
-			if err != resp.ErrNil {
-				return "", false, err
-			}
-		}
+	defer s.slavePool.Put(rc)
+	val, err := rc.Get(ctx, contextKey(key))
+	if err == resp.ErrNil {
+		return "", false, nil
 	}
-	return "", false, nil
+	if err != nil {
+		return "", false, err
+	}
+	return val, true, nil
 }
 
 // SetContext 将多轮上下文节点写入 Master（SETEX 带 TTL）
@@ -481,18 +448,18 @@ func getInt64FromClient(ctx context.Context, c *resp.Client, key string) int64 {
 	return n
 }
 
-// GetStats 从 Slave（或降级 Master）读取实时统计快照
+// GetStats 从 Slave 读取实时统计快照
 func (s *Store) GetStats(ctx context.Context) (*StatsSnapshot, error) {
-	rPool, rc, node := s.readClient()
-	if rc == nil {
-		return nil, fmt.Errorf("hyperkv: no read node available")
+	rc, err := s.readClient()
+	if err != nil {
+		return nil, err
 	}
-	defer rPool.Put(rc)
+	defer s.slavePool.Put(rc)
 
 	snap := &StatsSnapshot{
 		Product:        "HyperAI",
 		Engine:         "HyperKV (Master-Slave)",
-		ReadNode:       node,
+		ReadNode:       "slave",
 		TokensConsumed: getInt64FromClient(ctx, rc, keyTokensConsumed),
 		TokensSaved:    getInt64FromClient(ctx, rc, keyTokensSaved),
 		LLMCalls:       getInt64FromClient(ctx, rc, keyLLMCalls),

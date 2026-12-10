@@ -1,12 +1,14 @@
-import hashlib
-import math
+import json
 import os
+import socket
+import socketserver
+import struct
 import traceback
-from flask import Flask, jsonify, request
+import zlib
+
+import numpy as np
 
 from canonicalizer import canonicalize_text
-
-app = Flask(__name__)
 
 # 本地离线 ONNX 中文语义向量引擎（BAAI/bge-small-zh-v1.5 INT8 量化版，512 维）
 MODEL_DIR = os.environ.get("EMBED_MODEL_DIR", "/app/models/bge-small-zh-v1.5")
@@ -14,7 +16,12 @@ EMBED_DIM = 512
 _embed_session = None
 _embed_tokenizer = None
 _embed_input_names = set()
-_embed_backend = "fallback-hash"
+_embed_backend = ""
+
+HDR = struct.Struct("<IH")  # 对齐 Go zRPC 帧头: [CRC32 u32_le][Length u16_le]
+EXT = struct.Struct("<I")   # payload >= 0xFFFF 时追加 4 字节扩展长度
+EXT_SENTINEL = 0xFFFF
+MAX_FRAME = 32 * 1024 * 1024
 
 
 def _init_embedder():
@@ -22,56 +29,33 @@ def _init_embedder():
     model_path = os.path.join(MODEL_DIR, "model_quantized.onnx")
     tok_path = os.path.join(MODEL_DIR, "tokenizer.json")
     if not (os.path.isfile(model_path) and os.path.isfile(tok_path)):
-        print(f"[HyperAI Embedding] 未检测到本地 ONNX 模型 ({MODEL_DIR})，降级为轻量哈希向量")
-        return
-    try:
-        import onnxruntime as ort
-        from tokenizers import Tokenizer
+        raise RuntimeError(f"ONNX 模型或分词器文件不存在: {MODEL_DIR}")
 
-        sess_opts = ort.SessionOptions()
-        sess_opts.intra_op_num_threads = int(os.environ.get("OMP_NUM_THREADS", "2"))
-        sess_opts.inter_op_num_threads = 1
-        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
 
-        _embed_session = ort.InferenceSession(
-            model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"]
-        )
-        _embed_input_names = {inp.name for inp in _embed_session.get_inputs()}
-        _embed_tokenizer = Tokenizer.from_file(tok_path)
-        _embed_tokenizer.enable_truncation(max_length=512)
-        _embed_backend = "onnx-bge-small-zh-v1.5-int8"
-        print(f"[HyperAI Embedding] 本地 ONNX 中文语义模型加载成功: {_embed_backend} (dim={EMBED_DIM})")
-    except Exception as e:
-        print(f"[HyperAI Embedding] ONNX 加载失败，降级为轻量哈希向量: {e}")
+    sess_opts = ort.SessionOptions()
+    sess_opts.intra_op_num_threads = int(os.environ.get("OMP_NUM_THREADS", "2"))
+    sess_opts.inter_op_num_threads = 1
+    sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-
-def _embed_fallback(text: str):
-    """零依赖兜底：基于字符与双字 N-gram 的 512 维 L2 归一化特征向量"""
-    vec = [0.0] * EMBED_DIM
-    s = "".join(ch.lower() for ch in text.strip() if not ch.isspace())
-    if not s:
-        return vec
-    tokens = list(s) + [s[i : i + 2] for i in range(len(s) - 1)]
-    for tok in tokens:
-        h = hashlib.md5(tok.encode("utf-8")).digest()
-        idx = int.from_bytes(h[:2], "little") % EMBED_DIM
-        sign = 1.0 if (h[2] & 1) == 0 else -1.0
-        vec[idx] += sign
-    norm = math.sqrt(sum(v * v for v in vec))
-    if norm > 1e-12:
-        vec = [round(v / norm, 6) for v in vec]
-    return vec
+    _embed_session = ort.InferenceSession(
+        model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"]
+    )
+    _embed_input_names = {inp.name for inp in _embed_session.get_inputs()}
+    _embed_tokenizer = Tokenizer.from_file(tok_path)
+    _embed_tokenizer.enable_truncation(max_length=512)
+    _embed_backend = "onnx-bge-small-zh-v1.5-int8"
+    print(f"[HyperAI Embedding] 本地 ONNX 中文语义模型加载成功: {_embed_backend} (dim={EMBED_DIM})")
 
 
 def embed_text(text: str):
     """将文本规范化并编码为 512 维 L2 归一化语义向量，同时返回规范化后的文本"""
     canonical = canonicalize_text(text)
     if not canonical:
-        return [0.0] * EMBED_DIM, ""
+        raise ValueError("empty text after canonicalization")
     if _embed_session is None or _embed_tokenizer is None:
-        return _embed_fallback(canonical), canonical
-
-    import numpy as np
+        raise RuntimeError("embedding model not initialized")
 
     encoded = _embed_tokenizer.encode(canonical)
     input_ids = np.array([encoded.ids], dtype=np.int64)
@@ -95,37 +79,80 @@ def embed_text(text: str):
     return [round(float(x), 6) for x in cls_vec.tolist()], canonical
 
 
-@app.route("/health", methods=["GET"])
-def health():
-    return jsonify({"code": 200, "status": "ok", "embed_backend": _embed_backend, "dim": EMBED_DIM})
+def _read_exact(rfile, n: int) -> bytes:
+    buf = rfile.read(n)
+    if buf is None or len(buf) < n:
+        raise ConnectionError("peer closed")
+    return buf
 
 
-@app.route("/embed", methods=["POST"])
-def get_embedding():
-    """
-    本地离线语义向量生成接口：
-    - 请求 JSON: {"text": "用c语言写一个rbtree"}
-    - 响应 JSON: {"code": 200, "dim": 512, "backend": "...", "canonical_text": "...", "vector": [...]}
-    """
-    try:
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict) or not data.get("text"):
-            return jsonify({"code": 400, "msg": "missing required field: text"}), 400
-        vec, canonical = embed_text(str(data["text"]))
-        return jsonify({
-            "code": 200,
-            "dim": len(vec),
-            "backend": _embed_backend,
-            "canonical_text": canonical,
-            "vector": vec,
-        })
-    except Exception as e:
-        traceback.print_exc()
-        return jsonify({"code": 500, "msg": str(e)}), 500
+def read_frame(rfile) -> bytes:
+    crc, n = HDR.unpack(_read_exact(rfile, HDR.size))
+    if n == EXT_SENTINEL:
+        (n,) = EXT.unpack(_read_exact(rfile, EXT.size))
+    if n > MAX_FRAME:
+        raise ValueError(f"invalid frame length {n}")
+    payload = _read_exact(rfile, n) if n else b""
+    if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
+        raise ValueError("crc32 mismatch")
+    return payload
 
 
-_init_embedder()
+def write_frame(wfile, payload: bytes):
+    n = len(payload)
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    hdr = HDR.pack(crc, n) if n < EXT_SENTINEL else HDR.pack(crc, EXT_SENTINEL) + EXT.pack(n)
+    wfile.write(hdr + payload)
+    wfile.flush()
+
+
+class ZRPCHandler(socketserver.StreamRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+    def handle(self):
+        while True:
+            try:
+                req = json.loads(read_frame(self.rfile))
+            except (ConnectionError, OSError, ValueError):
+                return
+            method = req.get("method", "")
+            rsp = {"method": method, "callerid": req.get("callerid", 0)}
+            try:
+                if method == "Health":
+                    rsp["result"] = {"status": "SERVING", "backend": _embed_backend}
+                elif method == "Embed":
+                    text = str((req.get("params") or {}).get("text", "")).strip()
+                    if not text:
+                        raise ValueError("missing required field: text")
+                    vec, canonical = embed_text(text)
+                    rsp["result"] = {
+                        "dim": len(vec),
+                        "backend": _embed_backend,
+                        "canonical_text": canonical,
+                        "vector": vec,
+                    }
+                else:
+                    rsp["error"] = f"unknown zrpc method: {method}"
+            except Exception as e:
+                traceback.print_exc()
+                rsp["error"] = str(e)
+            write_frame(self.wfile, json.dumps(rsp, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+class ZRPCServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main():
+    _init_embedder()
+    host = os.environ.get("EMBED_HOST", "127.0.0.1")
+    port = int(os.environ.get("EMBED_PORT", "3003"))
+    print(f"[HyperAI Embedding] zRPC 服务启动: {host}:{port}")
+    ZRPCServer((host, port), ZRPCHandler).serve_forever()
+
 
 if __name__ == "__main__":
-    # 仅监听 127.0.0.1:3003，仅供内部微服务调用（Dockerfile 内自动切换为 0.0.0.0）
-    app.run(host="127.0.0.1", port=3003, threaded=True)
+    main()

@@ -7,6 +7,7 @@ ENV GOPROXY=https://goproxy.cn,direct \
 WORKDIR /src
 COPY go.mod ./
 COPY resp ./resp
+COPY zrpc ./zrpc
 COPY cache ./cache
 COPY main.go ./
 RUN --mount=type=cache,target=/root/.cache/go-build \

@@ -11,7 +11,7 @@
   - 部署 **Master (`kvstore:2000`, 复制端口 `:2050`) + Slave (`kvstore-slave:2000`)** 主从集群，全量同步与增量复制同步支持 KV、TTL、原子计数器及 **原生向量索引（`VSET`/`VSEARCH`/`VDEL`/`FLUSHALL`）**；
   - **写操作（`SET`/`VSET`/`SETEX`/`INCRBY`）统一落 Master** 并通过 `journal.aof` 持久化，**读与语义向量检索（`GET`/`VSEARCH`）分流到 Slave**，彻底消除高并发向量点积检索对写入路径的竞争，实测万级向量亚毫秒级响应。
 - **独立 `cache-system` 边界封装（`hyperkv-api` + `embedding` + `tokenizer`）**：
-  - 新建 Go 微服务 **`hyperkv-api`（`:8090`）** 作为 `cache-system` 统一出口网关，对内封装 HyperKV 主从连接池、ONNX 语义服务（`embedding:3003`）与分词服务（`tokenizer:3002`），**对外仅与 `ai-chat-service` 通信**，彻底解耦底层存储与缓存编排逻辑。
+  - 新建 Go 微服务 **`hyperkv-api`（`:8090`）** 作为 `cache-system` 统一出口网关，对内封装 HyperKV 主从连接池、ONNX 语义服务（`embedding:3003`，zRPC 长连接池）与分词服务（`tokenizer:3002`），**对外仅与 `ai-chat-service` 通信**，彻底解耦底层存储与缓存编排逻辑。
 - **L1 精确缓存 + L2 独立 ONNX 语义检索 + 多轮追问语境化检索（`embedding/` + `ai-chat-service/`）**：
   - 将本地离线 ONNX 语义模型独立拆分为 **`embedding` 微服务（`:3003`）**，预烘焙 INT8 量化版 **`BAAI/bge-small-zh-v1.5`**（512 维中文语义向量，CPU 推理 ~20ms，零外部 Embedding API 费用）；`tokenizer` 服务（`:3002`）回归纯 `tiktoken` 词表计算，职责完全解耦；
   - 内置**中英文计算机术语规范化引擎**（如 `rbtree` / `rb-tree` / `red black tree` → `红黑树`，`skiplist` → `跳表`，`hashmap` → `哈希表`，`quicksort` → `快速排序`等），消除跨语言缩写的向量偏移；
@@ -44,7 +44,7 @@ ai-chat-service (Go 核心对话引擎: 敏感词过滤 / 多轮追问判断 / H
          └── hyperkv-api (Go :8090 缓存与主从读写分离网关)
               ├── kvstore       (HyperKV Master :2000/:2050 写缓存 + VSET 向量落盘 AOF)
               ├── kvstore-slave (HyperKV Slave  :2000       全量/增量复制 + GET/VSEARCH 语义检索)
-              ├── embedding     (Python + ONNX: bge-small-zh-v1.5 + 中英术语规范化 :3003)
+              ├── embedding     (Python/zRPC + ONNX: bge-small-zh-v1.5 + 中英术语规范化 :3003)
               └── tokenizer     (Python + tiktoken: 离线真实 Token 计数 :3002)
 ```
 
