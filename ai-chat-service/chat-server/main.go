@@ -1,12 +1,12 @@
 package main
 
 import (
+	"aichat/zrpc"
 	metrics_app "ai-chat-service/chat-server/metrics-app"
 	metrics_bus "ai-chat-service/chat-server/metrics-bus"
 	"ai-chat-service/chat-server/server"
 	"ai-chat-service/interceptor"
 	"ai-chat-service/pkg/config"
-	"ai-chat-service/pkg/zrpc"
 	"ai-chat-service/proto"
 	"ai-chat-service/services/hyperkvapi"
 	"context"

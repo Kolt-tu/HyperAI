@@ -1,13 +1,11 @@
 package cache
 
 import (
-	"bytes"
+	"aichat/zrpc"
 	"context"
 	"encoding/json"
 	"fmt"
 	"hyperkv-api/resp"
-	"hyperkv-api/zrpc"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -80,19 +78,18 @@ type Config struct {
 	MasterAddr        string
 	SlaveAddr         string
 	EmbeddingAddr     string
-	TokenizerURL      string
+	TokenizerAddr     string
 	SemanticThreshold float64
 }
 
 // Store 封装 cache-system：Master 写（SET + VSET 向量同步）、Slave 读（GET + VSEARCH 语义检索），
-// 并协调内部 ONNX Embedding (zRPC) 与 Tokenizer 微服务
+// 并协调内部 ONNX Embedding (zRPC) 与 Tokenizer (zRPC) 微服务
 type Store struct {
 	masterPool       *resp.Pool
 	slavePool        *resp.Pool
 	embedPool        *zrpc.Pool
-	tokenizerURL     string
+	tokenizerPool    *zrpc.Pool
 	defaultThreshold float64
-	httpClient       *http.Client
 }
 
 func waitReady(addr, role string) (*resp.Pool, error) {
@@ -116,7 +113,23 @@ func waitReady(addr, role string) (*resp.Pool, error) {
 	return nil, fmt.Errorf("hyperkv %s connect failed (%s): %w", role, addr, lastErr)
 }
 
-// NewStore 初始化主从读写分离连接池（Master 与 Slave 均为强依赖，启动时等待就绪）
+func waitZRPCReady(addr, role string) (*zrpc.Pool, error) {
+	pool := zrpc.NewPool(addr)
+	var lastErr error
+	for i := 0; i < 15; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := pool.Call(ctx, "Health", "", nil, nil)
+		cancel()
+		if err == nil {
+			return pool, nil
+		}
+		lastErr = err
+		time.Sleep(1 * time.Second)
+	}
+	return nil, fmt.Errorf("zrpc %s connect failed (%s): %w", role, addr, lastErr)
+}
+
+// NewStore 初始化主从读写分离连接池及内部 zRPC 连接池（Master/Slave/Embedding/Tokenizer 均启动探活）
 func NewStore(cfg Config) (*Store, error) {
 	if strings.TrimSpace(cfg.MasterAddr) == "" {
 		return nil, fmt.Errorf("master addr cannot be empty")
@@ -126,6 +139,9 @@ func NewStore(cfg Config) (*Store, error) {
 	}
 	if strings.TrimSpace(cfg.EmbeddingAddr) == "" {
 		return nil, fmt.Errorf("embedding addr cannot be empty")
+	}
+	if strings.TrimSpace(cfg.TokenizerAddr) == "" {
+		return nil, fmt.Errorf("tokenizer addr cannot be empty")
 	}
 	if cfg.SemanticThreshold <= 0 || cfg.SemanticThreshold > 1 {
 		cfg.SemanticThreshold = 0.85
@@ -139,21 +155,21 @@ func NewStore(cfg Config) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	embedPool, err := waitZRPCReady(cfg.EmbeddingAddr, "embedding")
+	if err != nil {
+		return nil, err
+	}
+	tokenizerPool, err := waitZRPCReady(cfg.TokenizerAddr, "tokenizer")
+	if err != nil {
+		return nil, err
+	}
 
 	return &Store{
 		masterPool:       masterPool,
 		slavePool:        slavePool,
-		embedPool:        zrpc.NewPool(cfg.EmbeddingAddr),
-		tokenizerURL:     strings.TrimRight(cfg.TokenizerURL, "/"),
+		embedPool:        embedPool,
+		tokenizerPool:    tokenizerPool,
 		defaultThreshold: cfg.SemanticThreshold,
-		httpClient: &http.Client{
-			Timeout: 8 * time.Second,
-			Transport: &http.Transport{
-				MaxIdleConns:        50,
-				MaxIdleConnsPerHost: 20,
-				IdleConnTimeout:     90 * time.Second,
-			},
-		},
 	}, nil
 }
 
@@ -179,14 +195,12 @@ func (s *Store) HealthCheck(ctx context.Context) (masterOK, slaveOK bool) {
 	return masterOK, slaveOK
 }
 
-func decodeCachedQA(raw string) *CachedQA {
+func decodeCachedQA(raw string) (*CachedQA, bool) {
 	qa := &CachedQA{}
-	if strings.HasPrefix(strings.TrimSpace(raw), "{") {
-		if err := json.Unmarshal([]byte(raw), qa); err == nil && qa.Answer != "" {
-			return qa
-		}
+	if err := json.Unmarshal([]byte(raw), qa); err != nil || strings.TrimSpace(qa.Answer) == "" {
+		return nil, false
 	}
-	return &CachedQA{Answer: raw}
+	return qa, true
 }
 
 func (s *Store) GetEmbedding(ctx context.Context, text string) ([]float32, error) {
@@ -205,43 +219,26 @@ func (s *Store) GetEmbedding(ctx context.Context, text string) ([]float32, error
 }
 
 func (s *Store) GetTokens(ctx context.Context, role, content, name, model string) (int, error) {
-	if s.tokenizerURL == "" {
-		return 0, fmt.Errorf("tokenizer url not configured")
-	}
 	if model == "" {
 		model = "gpt-3.5-turbo"
 	}
-	payload := map[string]string{"role": role, "content": content}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	payload := map[string]string{
+		"role":    role,
+		"content": content,
+		"model":   model,
+	}
 	if name != "" {
 		payload["name"] = name
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return 0, err
+	var out struct {
+		NumTokens int `json:"num_tokens"`
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/tokenizer/%s", s.tokenizerURL, model), bytes.NewReader(body))
-	if err != nil {
-		return 0, err
+	if err := s.tokenizerPool.Call(ctx, "Tokenize", "", payload, &out); err != nil {
+		return 0, fmt.Errorf("tokenizer zrpc: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	rsp, err := s.httpClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer rsp.Body.Close()
-
-	var parsed struct {
-		Code   int    `json:"code"`
-		Tokens int    `json:"num_tokens"`
-		Msg    string `json:"msg"`
-	}
-	if err := json.NewDecoder(rsp.Body).Decode(&parsed); err != nil {
-		return 0, err
-	}
-	if parsed.Code != 200 {
-		return 0, fmt.Errorf("tokenizer error: %s", parsed.Msg)
-	}
-	return parsed.Tokens, nil
+	return out.NumTokens, nil
 }
 
 // LookupCache 在 Slave 节点上依次执行 L1 精确缓存 GET 与 L2 语义检索 VSEARCH
@@ -260,10 +257,12 @@ func (s *Store) LookupCache(ctx context.Context, query string, enableCache, enab
 	// L1: 在从库 O(1) 精确命中
 	exactKey := BuildKey(query)
 	if val, err := rc.Get(ctx, exactKey); err == nil && strings.TrimSpace(val) != "" {
-		res.Hit = true
-		res.Similarity = 1.0
-		res.QA = decodeCachedQA(val)
-		return res, nil
+		if qa, ok := decodeCachedQA(val); ok {
+			res.Hit = true
+			res.Similarity = 1.0
+			res.QA = qa
+			return res, nil
+		}
 	} else if err != nil && err != resp.ErrNil {
 		return res, err
 	}
@@ -298,8 +297,8 @@ func (s *Store) LookupCache(ctx context.Context, query string, enableCache, enab
 		if gErr != nil || strings.TrimSpace(raw) == "" {
 			continue
 		}
-		qa := decodeCachedQA(raw)
-		if !IsSemanticCandidateCompatible(query, qa.Question) {
+		qa, ok := decodeCachedQA(raw)
+		if !ok || !IsSemanticCandidateCompatible(query, qa.Question) {
 			continue
 		}
 		res.Hit = true

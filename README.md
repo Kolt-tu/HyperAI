@@ -11,9 +11,9 @@
   - 部署 **Master (`kvstore:2000`, 复制端口 `:2050`) + Slave (`kvstore-slave:2000`)** 主从集群，全量同步与增量复制同步支持 KV、TTL、原子计数器及 **原生向量索引（`VSET`/`VSEARCH`/`VDEL`/`FLUSHALL`）**；
   - **写操作（`SET`/`VSET`/`SETEX`/`INCRBY`）统一落 Master** 并通过 `journal.aof` 持久化，**读与语义向量检索（`GET`/`VSEARCH`）分流到 Slave**，彻底消除高并发向量点积检索对写入路径的竞争，实测万级向量亚毫秒级响应。
 - **独立 `cache-system` 边界封装（`hyperkv-api` + `embedding` + `tokenizer`）**：
-  - 新建 Go 微服务 **`hyperkv-api`（`:8090`）** 作为 `cache-system` 统一出口网关，对内封装 HyperKV 主从连接池、ONNX 语义服务（`embedding:3003`，zRPC 长连接池）与分词服务（`tokenizer:3002`），**对外仅与 `ai-chat-service` 通信**，彻底解耦底层存储与缓存编排逻辑。
+  - 新建 Go 微服务 **`hyperkv-api`（`:8090`）** 作为 `cache-system` 统一出口网关，对内封装 HyperKV 主从连接池、ONNX 语义服务（`embedding:3003`，zRPC 长连接池）、分词服务（`tokenizer:3002`，zRPC 长连接池）以及公有大模型代理调用，**对外仅与 `ai-chat-service` 通信**，彻底解耦底层存储、向量/词表推理与大模型访问；各 Go 服务共享独立模块 `aichat/zrpc`（`zrpc/`）。
 - **L1 精确缓存 + L2 独立 ONNX 语义检索 + 多轮追问语境化检索（`embedding/` + `ai-chat-service/`）**：
-  - 将本地离线 ONNX 语义模型独立拆分为 **`embedding` 微服务（`:3003`）**，预烘焙 INT8 量化版 **`BAAI/bge-small-zh-v1.5`**（512 维中文语义向量，CPU 推理 ~20ms，零外部 Embedding API 费用）；`tokenizer` 服务（`:3002`）回归纯 `tiktoken` 词表计算，职责完全解耦；
+  - 将本地离线 ONNX 语义模型独立拆分为 **`embedding` 微服务（`:3003`）**，预烘焙 INT8 量化版 **`BAAI/bge-small-zh-v1.5`**（512 维中文语义向量，CPU 推理 ~20ms，零外部 Embedding API 费用）；`tokenizer` 服务（`:3002`）回归纯 `tiktoken` 词表计算并改为 Python zRPC，职责完全解耦；
   - 内置**中英文计算机术语规范化引擎**（如 `rbtree` / `rb-tree` / `red black tree` → `红黑树`，`skiplist` → `跳表`，`hashmap` → `哈希表`，`quicksort` → `快速排序`等），消除跨语言缩写的向量偏移；
   - 独立提问支持 L1 精确命中（**~10ms**）与 L2 近似语义命中（余弦相似度 ≥ `0.85`，内置编程语言冲突防误命中护栏）；
   - 多轮追问自动回溯 `HyperKV` 上下文主题锚点，拼装 `"上一轮主题 -> 当前追问"` 进行语境化精确/语义缓存命中（阈值 `0.88`），既能秒回同主题追问又避免跨主题串台；
@@ -36,16 +36,16 @@ Browser (:7080 HyperAI Web UI)
 ai-chat-backend (Go/Gin 网关: 限流 / CORS / 静态托管 / 漏桶平滑吐字)
     │  自研 zRPC Server Streaming (6B CRC32 帧头 + JSON + Bearer 鉴权)
     ▼
-ai-chat-service (Go 核心对话引擎: 敏感词过滤 / 多轮追问判断 / HTTP/2 连接池 / Prometheus :8080)
+ai-chat-service (Go 核心对话引擎: 敏感词过滤 / 多轮追问判断 / Prometheus :8080)
     ├── sensitive-filter (Go/zRPC/DFA 敏感词拦截 :50053)
     ├── keywords-filter  (Go/zRPC/DFA 关键词异步提取 :50054)
-    ├── Public LLM API   (OpenAI 兼容 SSE 流式大模型，默认对接 DeepSeek 官方 API)
     └── cache-system     (核心对话引擎仅与 hyperkv-api 通信)
-         └── hyperkv-api (Go :8090 缓存与主从读写分离网关)
+         └── hyperkv-api (Go :8090 缓存、主从读写分离与大模型代理网关，共享模块 zrpc/)
               ├── kvstore       (HyperKV Master :2000/:2050 写缓存 + VSET 向量落盘 AOF)
               ├── kvstore-slave (HyperKV Slave  :2000       全量/增量复制 + GET/VSEARCH 语义检索)
               ├── embedding     (Python/zRPC + ONNX: bge-small-zh-v1.5 + 中英术语规范化 :3003)
-              └── tokenizer     (Python + tiktoken: 离线真实 Token 计数 :3002)
+              ├── tokenizer     (Python/zRPC + tiktoken: 离线真实 Token 计数 :3002)
+              └── Public LLM API (HTTP/2 Keep-Alive 代理 OpenAI 兼容 SSE 流式大模型)
 ```
 
 ---

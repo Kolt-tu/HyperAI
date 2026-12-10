@@ -8,9 +8,6 @@ import (
 	"ai-chat-service/services/hyperkvapi"
 	keywords_filter "ai-chat-service/services/keywords-filter"
 	"context"
-	"net"
-	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -21,25 +18,7 @@ import (
 
 const ChatPrimedTokens = 2
 
-// 全局复用 HTTP/2 Keep-Alive 连接池，消除每次请求重复 TCP + TLS 握手耗时（显著降低首字延迟）
 var (
-	sharedLLMHTTPClient = &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   10 * time.Second,
-				KeepAlive: 60 * time.Second,
-			}).DialContext,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          100,
-			MaxIdleConnsPerHost:   20,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: 1 * time.Second,
-		},
-	}
-	proxyClientsMu    sync.Mutex
-	proxyClients      = map[string]*http.Client{}
 	botDescTokenCache sync.Map // key: model + "\x00" + botDesc -> int
 )
 
@@ -122,85 +101,45 @@ func (s *chatService) newApp(in *proto.ChatCompletionRequest, contextCache chat_
 	}
 }
 
-func (a *app) getOpenaiClient() *openai.Client {
-	cfg := openai.DefaultConfig(a.openaiConf.ApiKey)
-	cfg.BaseURL = a.openaiConf.BaseUrl
-	if a.openaiConf.ProxyUrl != "" {
-		proxyClientsMu.Lock()
-		hc, ok := proxyClients[a.openaiConf.ProxyUrl]
-		if !ok {
-			if proxyURL, err := url.Parse(a.openaiConf.ProxyUrl); err == nil {
-				hc = &http.Client{
-					Transport: &http.Transport{
-						Proxy:               http.ProxyURL(proxyURL),
-						ForceAttemptHTTP2:   true,
-						MaxIdleConns:        50,
-						MaxIdleConnsPerHost: 10,
-						IdleConnTimeout:     90 * time.Second,
-					},
-				}
-				proxyClients[a.openaiConf.ProxyUrl] = hc
-			} else {
-				log.Error("invalid chat.proxy_url: ", err)
-				hc = sharedLLMHTTPClient
-			}
-		}
-		proxyClientsMu.Unlock()
-		cfg.HTTPClient = hc
-	} else {
-		cfg.HTTPClient = sharedLLMHTTPClient
-	}
-	return openai.NewClientWithConfig(cfg)
-}
-
-func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream bool) (req openai.ChatCompletionRequest, tokens, currTokens int, currMessage openai.ChatCompletionMessage, err error) {
+func (a *app) buildChatCompletionRequest(in *proto.ChatCompletionRequest, stream bool) (req *hyperkvapi.LLMChatRequest, tokens, currTokens int, currMessage openai.ChatCompletionMessage, err error) {
 	currMessage = openai.ChatCompletionMessage{
 		Role:    openai.ChatMessageRoleUser,
 		Content: in.Message,
-	}
-	req = openai.ChatCompletionRequest{
-		Model:            a.openaiConf.Model,
-		Messages:         []openai.ChatCompletionMessage{currMessage},
-		Temperature:      a.openaiConf.Temperature,
-		TopP:             a.openaiConf.TopP,
-		PresencePenalty:  a.openaiConf.PresencePenalty,
-		FrequencyPenalty: a.openaiConf.FrequencyPenalty,
-		Stream:           stream,
 	}
 	contextList := make([]*chat_context.ChatMessage, 0)
 	if in.EnableContext && in.Pid != "" {
 		contextList = a.getContext(in.Pid)
 	}
-	tokens, currTokens, req.Messages, err = a.rebuildMessages(contextList, currMessage)
+	var oaMsgs []openai.ChatCompletionMessage
+	tokens, currTokens, oaMsgs, err = a.rebuildMessages(contextList, currMessage)
 	if err != nil {
 		log.Error(err)
 		return
+	}
+	llmMsgs := make([]hyperkvapi.LLMMessage, 0, len(oaMsgs))
+	for _, m := range oaMsgs {
+		llmMsgs = append(llmMsgs, hyperkvapi.LLMMessage{
+			Role:    m.Role,
+			Content: m.Content,
+			Name:    m.Name,
+		})
 	}
 	avail := a.openaiConf.MaxTokens - tokens
 	if avail < 512 {
 		avail = 512
 	}
-	// GPT-5/6 与 o1/o3/o4 系列在 go-openai 中受 beta-limitations 校验约束：
-	// 仅使用 MaxCompletionTokens，且 temperature/top_p/penalties 须置零（走服务端默认）
-	lowerModel := strings.ToLower(a.openaiConf.Model)
-	if strings.HasPrefix(lowerModel, "gpt-5") || strings.HasPrefix(lowerModel, "gpt-6") ||
-		strings.HasPrefix(lowerModel, "o1") || strings.HasPrefix(lowerModel, "o3") || strings.HasPrefix(lowerModel, "o4") {
-		req.MaxCompletionTokens = avail
-		req.MaxTokens = 0
-		req.Temperature = 0
-		req.TopP = 0
-		req.PresencePenalty = 0
-		req.FrequencyPenalty = 0
-	} else {
-		req.MaxTokens = avail
+	req = &hyperkvapi.LLMChatRequest{
+		Model:               a.openaiConf.Model,
+		Messages:            llmMsgs,
+		Temperature:         a.openaiConf.Temperature,
+		TopP:                a.openaiConf.TopP,
+		PresencePenalty:     a.openaiConf.PresencePenalty,
+		FrequencyPenalty:    a.openaiConf.FrequencyPenalty,
+		MaxTokens:           avail,
+		MaxCompletionTokens: avail,
+		ReasoningEffort:     a.openaiConf.ReasoningEffort,
 	}
-	if stream {
-		// 让上游在尾包直接回传精确 usage，省去流结束后再同步调用 tokenizer 的 HTTP 耗时
-		req.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
-	}
-	if a.openaiConf.ReasoningEffort != "" {
-		req.ReasoningEffort = a.openaiConf.ReasoningEffort
-	}
+	_ = stream
 	return
 }
 

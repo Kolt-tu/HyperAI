@@ -59,8 +59,14 @@ services:
       MASTER_ADDR: "kvstore:2000"
       SLAVE_ADDR: "kvstore-slave:2000"
       EMBEDDING_ADDR: "embedding:3003"
-      TOKENIZER_URL: "http://tokenizer:3002"
+      TOKENIZER_ADDR: "tokenizer:3002"
       SEMANTIC_THRESHOLD: "0.85"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.deepseek.com/v1}"
+      LLM_PROXY_URL: "${LLM_PROXY_URL:-}"
+      LLM_MODEL: "${LLM_MODEL:-deepseek-chat}"
+      LLM_REASONING_EFFORT: "${LLM_REASONING_EFFORT:-}"
+      LLM_STREAM_IDLE_TIMEOUT: "${LLM_STREAM_IDLE_TIMEOUT:-90}"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/health"]
       interval: 5s
@@ -84,7 +90,7 @@ services:
     networks:
       - ai-chat-net
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3002/health"]
+      test: ["CMD", "python", "-c", "import socket;socket.create_connection(('127.0.0.1',3002),2).close()"]
       interval: 10s
       timeout: 3s
       retries: 3

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"hyperkv-api/cache"
+	"hyperkv-api/llm"
 	"log"
 	"net/http"
 	"os"
@@ -15,6 +17,15 @@ import (
 func envOr(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
 	}
 	return fallback
 }
@@ -34,19 +45,52 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func handleJSON[Req, Resp any](mux *http.ServeMux, pattern string, fn func(context.Context, Req) (Resp, error)) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		var req Req
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		resp, err := fn(r.Context(), req)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	})
+}
+
 func main() {
 	listenAddr := envOr("LISTEN_ADDR", ":8090")
 	cfg := cache.Config{
 		MasterAddr:        envOr("MASTER_ADDR", "kvstore:2000"),
 		SlaveAddr:         envOr("SLAVE_ADDR", "kvstore-slave:2000"),
 		EmbeddingAddr:     envOr("EMBEDDING_ADDR", "embedding:3003"),
-		TokenizerURL:      envOr("TOKENIZER_URL", "http://tokenizer:3002"),
+		TokenizerAddr:     envOr("TOKENIZER_ADDR", "tokenizer:3002"),
 		SemanticThreshold: envFloat("SEMANTIC_THRESHOLD", 0.85),
 	}
 
 	store, err := cache.NewStore(cfg)
 	if err != nil {
 		log.Fatalf("初始化 hyperkv-api 存储编排器失败: %v", err)
+	}
+
+	llmCfg := llm.Config{
+		APIKey:                   envOr("LLM_API_KEY", ""),
+		BaseURL:                  envOr("LLM_BASE_URL", "https://api.deepseek.com/v1"),
+		ProxyURL:                 envOr("LLM_PROXY_URL", ""),
+		DefaultModel:             envOr("LLM_MODEL", "deepseek-chat"),
+		DefaultReasoningEffort:   envOr("LLM_REASONING_EFFORT", ""),
+		DefaultStreamIdleTimeout: envInt("LLM_STREAM_IDLE_TIMEOUT", 90),
+	}
+	llmClient, err := llm.NewClient(llmCfg)
+	if err != nil {
+		log.Fatalf("初始化 hyperkv-api 公有大模型客户端失败: %v", err)
 	}
 
 	mux := http.NewServeMux()
@@ -74,75 +118,41 @@ func main() {
 		})
 	})
 
-	// POST /v1/cache/lookup （Slave L1 GET + ONNX zRPC Embed + Slave L2 VSEARCH）
-	mux.HandleFunc("/v1/cache/lookup", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-			return
-		}
-		var req struct {
-			Query             string  `json:"query"`
-			EnableCache       bool    `json:"enable_cache"`
-			EnableSemantic    bool    `json:"enable_semantic"`
-			SemanticThreshold float32 `json:"semantic_threshold"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		res, err := store.LookupCache(r.Context(), req.Query, req.EnableCache, req.EnableSemantic, req.SemanticThreshold)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, res)
+	type lookupReq struct {
+		Query             string  `json:"query"`
+		EnableCache       bool    `json:"enable_cache"`
+		EnableSemantic    bool    `json:"enable_semantic"`
+		SemanticThreshold float32 `json:"semantic_threshold"`
+	}
+	handleJSON(mux, "/v1/cache/lookup", func(ctx context.Context, req lookupReq) (*cache.LookupResult, error) {
+		return store.LookupCache(ctx, req.Query, req.EnableCache, req.EnableSemantic, req.SemanticThreshold)
 	})
 
-	// POST /v1/cache/save （补全向量 -> Master SET + VSET -> 主从同步到 Slave）
-	mux.HandleFunc("/v1/cache/save", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-			return
+	type saveReq struct {
+		SemKey         string          `json:"sem_key"`
+		QA             *cache.CachedQA `json:"qa"`
+		Vector         []float32       `json:"vector"`
+		EnableSemantic bool            `json:"enable_semantic"`
+	}
+	handleJSON(mux, "/v1/cache/save", func(ctx context.Context, req saveReq) (map[string]bool, error) {
+		if err := store.SaveQAWithVector(ctx, req.SemKey, req.QA, req.Vector, req.EnableSemantic); err != nil {
+			return nil, err
 		}
-		var req struct {
-			SemKey         string          `json:"sem_key"`
-			QA             *cache.CachedQA `json:"qa"`
-			Vector         []float32       `json:"vector"`
-			EnableSemantic bool            `json:"enable_semantic"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if err := store.SaveQAWithVector(r.Context(), req.SemKey, req.QA, req.Vector, req.EnableSemantic); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return map[string]bool{"ok": true}, nil
 	})
 
-	// POST /v1/tokens （调用内部 tokenizer 服务）
-	mux.HandleFunc("/v1/tokens", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-			return
-		}
-		var req struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-			Name    string `json:"name"`
-			Model   string `json:"model"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		tokens, err := store.GetTokens(r.Context(), req.Role, req.Content, req.Name, req.Model)
+	type tokensReq struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+		Name    string `json:"name"`
+		Model   string `json:"model"`
+	}
+	handleJSON(mux, "/v1/tokens", func(ctx context.Context, req tokensReq) (map[string]int, error) {
+		n, err := store.GetTokens(ctx, req.Role, req.Content, req.Name, req.Model)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-			return
+			return nil, err
 		}
-		writeJSON(w, http.StatusOK, map[string]int{"num_tokens": tokens})
+		return map[string]int{"num_tokens": n}, nil
 	})
 
 	// GET /v1/context?key=... （Slave 读） | POST /v1/context （Master 写 SETEX）
@@ -185,67 +195,35 @@ func main() {
 	mux.HandleFunc("/v1/context", handleContext)
 	mux.HandleFunc("/v1/context/", handleContext)
 
-	// POST /v1/records （Master 写对话账本）
-	mux.HandleFunc("/v1/records", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-			return
-		}
-		var rec cache.ChatRecord
-		if err := json.NewDecoder(r.Body).Decode(&rec); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		id, err := store.SaveChatRecord(r.Context(), &rec)
+	handleJSON(mux, "/v1/records", func(ctx context.Context, rec cache.ChatRecord) (map[string]int64, error) {
+		id, err := store.SaveChatRecord(ctx, &rec)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
+			return nil, err
 		}
-		writeJSON(w, http.StatusOK, map[string]int64{"id": id})
+		return map[string]int64{"id": id}, nil
 	})
 
-	// POST /v1/stats/hit （Master 原子累加缓存命中统计）
-	mux.HandleFunc("/v1/stats/hit", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-			return
+	type hitReq struct {
+		IsSemantic  bool `json:"is_semantic"`
+		SavedTokens int  `json:"saved_tokens"`
+	}
+	handleJSON(mux, "/v1/stats/hit", func(ctx context.Context, req hitReq) (map[string]bool, error) {
+		if err := store.RecordCacheHit(ctx, req.IsSemantic, req.SavedTokens); err != nil {
+			return nil, err
 		}
-		var req struct {
-			IsSemantic  bool `json:"is_semantic"`
-			SavedTokens int  `json:"saved_tokens"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if err := store.RecordCacheHit(r.Context(), req.IsSemantic, req.SavedTokens); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return map[string]bool{"ok": true}, nil
 	})
 
-	// POST /v1/stats/llm （Master 原子累加 LLM 消耗统计）
-	mux.HandleFunc("/v1/stats/llm", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-			return
+	type llmUsageReq struct {
+		ConsumedTokens int `json:"consumed_tokens"`
+	}
+	handleJSON(mux, "/v1/stats/llm", func(ctx context.Context, req llmUsageReq) (map[string]bool, error) {
+		if err := store.RecordLLMUsage(ctx, req.ConsumedTokens); err != nil {
+			return nil, err
 		}
-		var req struct {
-			ConsumedTokens int `json:"consumed_tokens"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if err := store.RecordLLMUsage(r.Context(), req.ConsumedTokens); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return map[string]bool{"ok": true}, nil
 	})
 
-	// GET /v1/stats （Slave 读统计快照）
 	mux.HandleFunc("/v1/stats", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -259,8 +237,46 @@ func main() {
 		writeJSON(w, http.StatusOK, snap)
 	})
 
-	fmt.Printf("HyperKV-API (cache-system) 已启动: %s (写Master=%s, 读Slave=%s, ONNX-zRPC=%s, Tokenizer=%s)\n",
-		listenAddr, cfg.MasterAddr, cfg.SlaveAddr, cfg.EmbeddingAddr, cfg.TokenizerURL)
+	handleJSON(mux, "/v1/llm/chat", func(ctx context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+		return llmClient.Chat(ctx, &req)
+	})
+
+	mux.HandleFunc("/v1/llm/chat/stream", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		var req llm.ChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		flusher, _ := w.(http.Flusher)
+
+		writeChunk := func(chunk llm.StreamChunk) error {
+			bts, err := json.Marshal(chunk)
+			if err != nil {
+				return err
+			}
+			if _, err := w.Write(append(bts, '\n')); err != nil {
+				return err
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return nil
+		}
+
+		if err := llmClient.ChatStream(r.Context(), &req, writeChunk); err != nil && r.Context().Err() == nil {
+			_ = writeChunk(llm.StreamChunk{Error: err.Error()})
+		}
+	})
+
+	fmt.Printf("HyperKV-API (cache-system) 已启动: %s (写Master=%s, 读Slave=%s, ONNX-zRPC=%s, Tokenizer-zRPC=%s, LLM=%s [%s])\n",
+		listenAddr, cfg.MasterAddr, cfg.SlaveAddr, cfg.EmbeddingAddr, cfg.TokenizerAddr, llmCfg.BaseURL, llmCfg.DefaultModel)
 	srv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           mux,

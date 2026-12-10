@@ -1,8 +1,8 @@
 package keywords_filter
 
 import (
+	"aichat/zrpc"
 	"ai-chat-service/pkg/config"
-	"ai-chat-service/pkg/zrpc"
 	keywords_proto "ai-chat-service/services/keywords-filter/proto"
 	"context"
 	"sync"

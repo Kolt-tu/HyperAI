@@ -24,6 +24,15 @@ ENV_FILE="${ENV_FILE:-}"
 
 if [[ -z "$ENV_FILE" && -f "/etc/aichat/prod.env" ]]; then
   ENV_FILE="/etc/aichat/prod.env"
+elif [[ -z "$ENV_FILE" && -f "$STACK_DIR/.env.prod" ]]; then
+  ENV_FILE="$STACK_DIR/.env.prod"
+fi
+
+if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
 fi
 
 # 新机器首次部署自动初始化 Docker Swarm，无需手动执行 docker swarm init
@@ -39,15 +48,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 计算单个服务目录的内容哈希标签：目录无未提交改动时使用 Git tree hash，确保未改服务 100% 复用镜像不重启
+# 计算单个或多个目录的内容哈希标签：目录无未提交改动时使用 Git tree hash，确保未改服务 100% 复用镜像不重启
 service_tag() {
-  local dir="$1"
+  local dirs=("$@")
   if git -C "$ROOT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-     && [[ -z "$(git -C "$ROOT_DIR" status --porcelain -- "$dir" 2>/dev/null)" ]]; then
-    local tree_hash
-    tree_hash="$(git -C "$ROOT_DIR" rev-parse --short=8 "HEAD:${dir}" 2>/dev/null || true)"
-    if [[ -n "$tree_hash" ]]; then
-      echo "svc-${tree_hash}"
+     && [[ -z "$(git -C "$ROOT_DIR" status --porcelain -- "${dirs[@]}" 2>/dev/null)" ]]; then
+    local combined="" d tree_hash
+    for d in "${dirs[@]}"; do
+      tree_hash="$(git -C "$ROOT_DIR" rev-parse --short=8 "HEAD:${d}" 2>/dev/null || true)"
+      if [[ -z "$tree_hash" ]]; then
+        combined=""
+        break
+      fi
+      combined="${combined}${d}:${tree_hash};"
+    done
+    if [[ -n "$combined" ]]; then
+      if [[ "${#dirs[@]}" -eq 1 ]]; then
+        echo "svc-${tree_hash}"
+      else
+        echo "svc-$(printf '%s' "$combined" | sha256sum | cut -c1-8)"
+      fi
       return 0
     fi
   fi
@@ -62,12 +82,13 @@ source "$STACK_DIR/configs/prod/.config_hashes.env"
 KVSTORE_TAG="$(service_tag kvstore)"
 TOKENIZER_TAG="$(service_tag tokenizer)"
 EMBEDDING_TAG="$(service_tag embedding)"
-HYPERKV_API_TAG="$(service_tag hyperkv-api)"
-FILTER_TAG="$(service_tag keywords-filter)"
-SERVICE_TAG="$(service_tag ai-chat-service)"
-BACKEND_TAG="$(service_tag ai-chat-backend)"
+HYPERKV_API_TAG="$(service_tag hyperkv-api zrpc)"
+FILTER_TAG="$(service_tag keywords-filter zrpc)"
+SERVICE_TAG="$(service_tag ai-chat-service zrpc)"
+BACKEND_TAG="$(service_tag ai-chat-backend zrpc)"
 
 export IMAGE_TAG CONFIG_HASH PROD_PUBLISH_PORT KVSTORE_PUBLISH_PORT
+export LLM_API_KEY LLM_BASE_URL LLM_PROXY_URL LLM_MODEL LLM_REASONING_EFFORT LLM_STREAM_IDLE_TIMEOUT SEMANTIC_THRESHOLD
 export KVSTORE_CONF_HASH KVSTORE_SLAVE_CONF_HASH SENSITIVE_CONF_HASH KEYWORDS_CONF_HASH SERVICE_CONF_HASH BACKEND_CONF_HASH
 export KVSTORE_TAG TOKENIZER_TAG EMBEDDING_TAG HYPERKV_API_TAG FILTER_TAG SERVICE_TAG BACKEND_TAG
 
@@ -82,7 +103,14 @@ if [[ "$SKIP_BUILD" != "true" ]]; then
       return 0
     fi
     echo "    [构建] ${img} ..."
-    docker build -t "$img" "$ROOT_DIR/${svc}"
+    case "$svc" in
+      hyperkv-api|keywords-filter|ai-chat-service|ai-chat-backend)
+        docker build -t "$img" -f "$ROOT_DIR/${svc}/Dockerfile" "$ROOT_DIR"
+        ;;
+      *)
+        docker build -t "$img" "$ROOT_DIR/${svc}"
+        ;;
+    esac
   }
 
   build_if_needed kvstore           "$KVSTORE_TAG"

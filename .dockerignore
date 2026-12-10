@@ -1,0 +1,9 @@
+.git
+kvstore
+ai-chat-stack/configs
+tokenizer/.venv
+.go-pkg-cache
+.go-build-cache
+*.log
+**/bin
+**/runtime

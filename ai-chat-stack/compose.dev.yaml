@@ -46,7 +46,7 @@ services:
     build:
       context: ../tokenizer
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3002/health"]
+      test: ["CMD", "python", "-c", "import socket;socket.create_connection(('127.0.0.1',3002),2).close()"]
       interval: 10s
       timeout: 3s
       retries: 8
@@ -70,14 +70,21 @@ services:
   hyperkv-api:
     image: localhost/aichat/hyperkv-api:${IMAGE_TAG:-dev}
     build:
-      context: ../hyperkv-api
+      context: ..
+      dockerfile: hyperkv-api/Dockerfile
     environment:
       LISTEN_ADDR: ":8090"
       MASTER_ADDR: "kvstore:2000"
       SLAVE_ADDR: "kvstore-slave:2000"
       EMBEDDING_ADDR: "embedding:3003"
-      TOKENIZER_URL: "http://tokenizer:3002"
+      TOKENIZER_ADDR: "tokenizer:3002"
       SEMANTIC_THRESHOLD: "${SEMANTIC_THRESHOLD:-0.85}"
+      LLM_API_KEY: "${LLM_API_KEY:-sk-mock-local-2026}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-http://mock-openai-api:8083/v1}"
+      LLM_PROXY_URL: "${LLM_PROXY_URL:-}"
+      LLM_MODEL: "${LLM_MODEL:-deepseek-flash}"
+      LLM_REASONING_EFFORT: "${LLM_REASONING_EFFORT:-}"
+      LLM_STREAM_IDLE_TIMEOUT: "${LLM_STREAM_IDLE_TIMEOUT:-90}"
     depends_on:
       kvstore:
         condition: service_healthy
@@ -86,6 +93,8 @@ services:
       tokenizer:
         condition: service_healthy
       embedding:
+        condition: service_healthy
+      mock-openai-api:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/health"]
@@ -112,7 +121,8 @@ services:
   sensitive:
     image: localhost/aichat/keywords-filter:${IMAGE_TAG:-dev}
     build:
-      context: ../keywords-filter
+      context: ..
+      dockerfile: keywords-filter/Dockerfile
     entrypoint: ["./filter-server"]
     command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
     volumes:
@@ -129,7 +139,8 @@ services:
   keywords:
     image: localhost/aichat/keywords-filter:${IMAGE_TAG:-dev}
     build:
-      context: ../keywords-filter
+      context: ..
+      dockerfile: keywords-filter/Dockerfile
     entrypoint: ["./filter-server"]
     command: ["-config", "/app/config.yaml", "-dict", "/app/dict.txt"]
     volumes:
@@ -146,7 +157,8 @@ services:
   ai-chat-service:
     image: localhost/aichat/ai-chat-service:${IMAGE_TAG:-dev}
     build:
-      context: ../ai-chat-service
+      context: ..
+      dockerfile: ai-chat-service/Dockerfile
     entrypoint: ["./chat-server"]
     command: ["-config", "/app/config.yaml"]
     volumes:
@@ -171,7 +183,8 @@ services:
   ai-chat-backend:
     image: localhost/aichat/ai-chat-backend:${IMAGE_TAG:-dev}
     build:
-      context: ../ai-chat-backend
+      context: ..
+      dockerfile: ai-chat-backend/Dockerfile
     ports:
       - "${DEV_PUBLISH_PORT:-17080}:7080"
     entrypoint: ["./chat-backend"]

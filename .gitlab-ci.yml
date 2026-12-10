@@ -29,7 +29,7 @@ lint_go:
   extends: .go_cache
   script:
     - |
-      for svc in hyperkv-api keywords-filter ai-chat-service ai-chat-backend mock-openai-api; do
+      for svc in zrpc hyperkv-api keywords-filter ai-chat-service ai-chat-backend mock-openai-api; do
         echo ">>> go vet: $svc"
         (cd "$svc" && go vet ./...)
       done
@@ -65,7 +65,7 @@ test_go:
   extends: .go_cache
   script:
     - |
-      for svc in hyperkv-api keywords-filter ai-chat-service ai-chat-backend mock-openai-api; do
+      for svc in zrpc hyperkv-api keywords-filter ai-chat-service ai-chat-backend mock-openai-api; do
         echo ">>> go test: $svc"
         (cd "$svc" && go test -v ./...)
       done

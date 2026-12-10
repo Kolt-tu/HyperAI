@@ -41,7 +41,14 @@ for svc in "${TARGETS[@]}"; do
         continue
       fi
       echo ">>> [$IDX/$TOTAL] 构建 ${IMG} ..."
-      docker build -t "${IMG}" "$ROOT_DIR/${svc}"
+      case "$svc" in
+        hyperkv-api|keywords-filter|ai-chat-service|ai-chat-backend)
+          docker build -t "${IMG}" -f "$ROOT_DIR/${svc}/Dockerfile" "$ROOT_DIR"
+          ;;
+        *)
+          docker build -t "${IMG}" "$ROOT_DIR/${svc}"
+          ;;
+      esac
       ;;
     *)
       echo "错误: 未知服务名 '$svc'（可选: ${DEV_SERVICES[*]}）" >&2

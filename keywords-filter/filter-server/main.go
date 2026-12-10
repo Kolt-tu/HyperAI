@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"aichat/zrpc"
 	"keywords-filter/filter-server/interceptor"
 	"keywords-filter/filter-server/server"
 	"keywords-filter/pkg/config"
 	"keywords-filter/pkg/filter"
 	"keywords-filter/pkg/log"
-	"keywords-filter/pkg/zrpc"
 	"keywords-filter/proto"
 	"net"
 )

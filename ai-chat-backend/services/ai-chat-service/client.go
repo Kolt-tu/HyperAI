@@ -1,8 +1,8 @@
 package ai_chat_service
 
 import (
+	"aichat/zrpc"
 	"ai-chat-backend/pkg/config"
-	"ai-chat-backend/pkg/zrpc"
 	chat_proto "ai-chat-backend/services/ai-chat-service/proto"
 	"context"
 )

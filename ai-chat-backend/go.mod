@@ -3,6 +3,7 @@ module ai-chat-backend
 go 1.26.0
 
 require (
+	aichat/zrpc v0.0.0
 	github.com/gin-gonic/gin v1.9.1
 	github.com/google/uuid v1.6.0
 	github.com/sirupsen/logrus v1.10.2
@@ -11,6 +12,8 @@ require (
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 )
+
+replace aichat/zrpc => ../zrpc
 
 require (
 	github.com/bytedance/gopkg v0.1.3 // indirect

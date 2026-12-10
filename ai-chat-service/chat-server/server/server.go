@@ -8,20 +8,15 @@ import (
 	"ai-chat-service/proto"
 	"ai-chat-service/services/hyperkvapi"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/sashabaranov/go-openai"
-	"google.golang.org/protobuf/encoding/protojson"
 )
-
-var protoUnmarshaler = protojson.UnmarshalOptions{DiscardUnknown: true}
 
 type ChatStreamServer interface {
 	Context() context.Context
@@ -281,17 +276,14 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 		return nil, err
 	}
 
-	resp, err := app.getOpenaiClient().CreateChatCompletion(ctx, req)
+	resp, err := hyperkvapi.ChatCompletion(ctx, req)
 	if err != nil {
 		s.busMetrics.ErrQuestionsTotalCounter.Inc()
-		log.Error("调用公有大模型失败: ", err)
+		log.Error("通过 hyperkv-api 调用公有大模型失败: ", err)
 		return nil, err
 	}
 
-	answer := ""
-	if len(resp.Choices) > 0 {
-		answer = resp.Choices[0].Message.Content
-	}
+	answer := resp.Content
 	replyTokens := 0
 	if strings.TrimSpace(answer) != "" {
 		replyTokens, _ = hyperkvapi.GetTokens(&openai.ChatCompletionMessage{Role: openai.ChatMessageRoleAssistant, Content: answer}, app.openaiConf.Model)
@@ -303,16 +295,17 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 	totalDur := time.Since(startTime)
 	badge := formatLLMBadge(0, totalDur, totalDur, consumed, snap)
 
-	res := &proto.ChatCompletionResponse{}
-	rawBytes, err := json.Marshal(resp)
-	if err != nil {
-		return nil, err
+	res := app.buildChatCompletionResponse(answer + badge)
+	if resp.ID != "" {
+		res.Id = resp.ID
 	}
-	if err = protoUnmarshaler.Unmarshal(rawBytes, res); err != nil {
-		return nil, err
+	if resp.Model != "" {
+		res.Model = resp.Model
 	}
-	if len(res.Choices) > 0 && res.Choices[0].Message != nil {
-		res.Choices[0].Message.Content += badge
+	res.Usage = &proto.Usage{
+		PromptTokens:     int32(resp.Usage.PromptTokens),
+		CompletionTokens: int32(resp.Usage.CompletionTokens),
+		TotalTokens:      int32(resp.Usage.TotalTokens),
 	}
 
 	if strings.TrimSpace(answer) != "" {
@@ -405,17 +398,6 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 	})
 	defer idleTimer.Stop()
 
-	chatStream, err := app.getOpenaiClient().CreateChatCompletionStream(reqCtx, req)
-	if err != nil {
-		s.busMetrics.ErrQuestionsTotalCounter.Inc()
-		log.Error("创建公有大模型流失败: ", err)
-		if idleTimedOut.Load() {
-			return fmt.Errorf("上游大模型建连超时（>%ds 无响应），建议重试或切换更快模型", idleSec)
-		}
-		return err
-	}
-	defer chatStream.Close()
-
 	var (
 		resultID        string
 		contentBuilder  strings.Builder
@@ -425,49 +407,27 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 		usageTotal      int
 		usageCompletion int
 	)
-	for {
-		resp, err := chatStream.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			if idleTimedOut.Load() {
-				s.busMetrics.ErrQuestionsTotalCounter.Inc()
-				log.Error("上游大模型流式空闲超时")
-				return fmt.Errorf("上游大模型响应超时（>%ds 无输出），建议重试或切换更快模型", idleSec)
-			}
-			if errors.Is(reqCtx.Err(), context.Canceled) {
-				return nil
-			}
-			s.busMetrics.ErrQuestionsTotalCounter.Inc()
-			log.Error("接收大模型流出错: ", err)
-			return err
-		}
+	err = hyperkvapi.ChatCompletionStream(reqCtx, req, func(chunk hyperkvapi.LLMStreamChunk) error {
 		idleTimer.Reset(idleTimeout)
 
-		if resp.ID != "" {
-			resultID = resp.ID
+		if chunk.ID != "" {
+			resultID = chunk.ID
 		}
-		if resp.Usage != nil && resp.Usage.TotalTokens > 0 {
-			usageTotal = resp.Usage.TotalTokens
-			usageCompletion = resp.Usage.CompletionTokens
+		if chunk.Usage != nil && chunk.Usage.TotalTokens > 0 {
+			usageTotal = chunk.Usage.TotalTokens
+			usageCompletion = chunk.Usage.CompletionTokens
 		}
-		if len(resp.Choices) == 0 {
-			continue
-		}
-		delta := resp.Choices[0].Delta
 		// 透传推理模型思考链，前端展示「深度思考中…」实时进度，避免黑屏干等
-		if delta.ReasoningContent != "" {
+		if chunk.Reasoning != "" {
 			if thinkStart.IsZero() {
 				thinkStart = time.Now()
 			}
-			if err = stream.Send(app.buildReasoningChunk(resultID, delta.ReasoningContent)); err != nil {
-				return err
+			if sendErr := stream.Send(app.buildReasoningChunk(resultID, chunk.Reasoning)); sendErr != nil {
+				return sendErr
 			}
 		}
-		deltaText := delta.Content
-		if deltaText == "" {
-			continue
+		if chunk.Delta == "" {
+			return nil
 		}
 		if ttft == 0 {
 			ttft = time.Since(startTime)
@@ -475,13 +435,23 @@ func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stre
 				thinkDur = time.Since(thinkStart)
 			}
 		}
-		contentBuilder.WriteString(deltaText)
-
-		if err = stream.Send(app.buildStreamChunk(resultID, deltaText, "")); err != nil {
-			return err
-		}
-	}
+		contentBuilder.WriteString(chunk.Delta)
+		return stream.Send(app.buildStreamChunk(resultID, chunk.Delta, ""))
+	})
 	idleTimer.Stop()
+	if err != nil {
+		if idleTimedOut.Load() {
+			s.busMetrics.ErrQuestionsTotalCounter.Inc()
+			log.Error("上游大模型流式空闲超时")
+			return fmt.Errorf("上游大模型响应超时（>%ds 无输出），建议重试或切换更快模型", idleSec)
+		}
+		if errors.Is(reqCtx.Err(), context.Canceled) {
+			return nil
+		}
+		s.busMetrics.ErrQuestionsTotalCounter.Inc()
+		log.Error("通过 hyperkv-api 接收大模型流出错: ", err)
+		return err
+	}
 
 	if resultID == "" {
 		resultID = uuid.New().String()

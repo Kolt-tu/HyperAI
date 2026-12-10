@@ -3,12 +3,15 @@ module keywords-filter
 go 1.26.0
 
 require (
+	aichat/zrpc v0.0.0
 	github.com/importcjj/sensitive v0.0.0-20200106142752-42d1c505be7b
 	github.com/sirupsen/logrus v1.10.2
 	github.com/spf13/viper v1.21.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 )
+
+replace aichat/zrpc => ../zrpc
 
 require (
 	github.com/fsnotify/fsnotify v1.9.0 // indirect

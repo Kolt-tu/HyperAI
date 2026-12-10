@@ -1,11 +1,20 @@
+import json
+import os
+import socket
+import socketserver
+import struct
 import traceback
-from flask import Flask, jsonify, request
-import tiktoken
+import zlib
 
-app = Flask(__name__)
+import tiktoken
 
 # 编码器缓存：避免每次请求重复加载词表，毫秒级响应
 encoding_cache = {}
+
+HDR = struct.Struct("<IH")  # 对齐 Go zRPC 帧头: [CRC32 u32_le][Length u16_le]
+EXT = struct.Struct("<I")   # payload >= 0xFFFF 时追加 4 字节扩展长度
+EXT_SENTINEL = 0xFFFF
+MAX_FRAME = 32 * 1024 * 1024
 
 
 def num_tokens_from_messages(messages, model="gpt-3.5-turbo"):
@@ -26,39 +35,81 @@ def num_tokens_from_messages(messages, model="gpt-3.5-turbo"):
     return num_tokens
 
 
-@app.route("/health", methods=["GET"])
-def health():
-    return jsonify({"code": 200, "status": "ok", "service": "tokenizer"})
+def _read_exact(rfile, n: int) -> bytes:
+    buf = rfile.read(n)
+    if buf is None or len(buf) < n:
+        raise ConnectionError("peer closed")
+    return buf
 
 
-@app.route("/tokenizer/<path:model_name>", methods=["POST"])
-def get_num_tokens(model_name: str):
-    """
-    与上游 Go ai-chat-service 约定的 HTTP 契约：
-    - 请求 JSON: {"role": "user", "content": "问题内容", "name": "(可选)"}
-    - 响应 JSON: {"code": 200, "num_tokens": 12}
-    """
-    try:
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict):
-            return jsonify({"code": 400, "msg": "invalid JSON body"}), 400
+def read_frame(rfile) -> bytes:
+    crc, n = HDR.unpack(_read_exact(rfile, HDR.size))
+    if n == EXT_SENTINEL:
+        (n,) = EXT.unpack(_read_exact(rfile, EXT.size))
+    if n > MAX_FRAME:
+        raise ValueError(f"invalid frame length {n}")
+    payload = _read_exact(rfile, n) if n else b""
+    if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
+        raise ValueError("crc32 mismatch")
+    return payload
 
-        role = data.get("role")
-        content = data.get("content")
-        if not role or content is None:
-            return jsonify({"code": 400, "msg": "missing required fields: role or content"}), 400
 
-        message = {"role": role, "content": content}
-        if data.get("name"):
-            message["name"] = data["name"]
+def write_frame(wfile, payload: bytes):
+    n = len(payload)
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    hdr = HDR.pack(crc, n) if n < EXT_SENTINEL else HDR.pack(crc, EXT_SENTINEL) + EXT.pack(n)
+    wfile.write(hdr + payload)
+    wfile.flush()
 
-        tokens = num_tokens_from_messages([message], model=model_name)
-        return jsonify({"code": 200, "num_tokens": tokens})
-    except Exception as e:
-        traceback.print_exc()
-        return jsonify({"code": 500, "msg": str(e)}), 500
+
+class ZRPCHandler(socketserver.StreamRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+    def handle(self):
+        while True:
+            try:
+                req = json.loads(read_frame(self.rfile))
+            except (ConnectionError, OSError, ValueError):
+                return
+            method = req.get("method", "")
+            rsp = {"method": method, "callerid": req.get("callerid", 0)}
+            try:
+                if method == "Health":
+                    rsp["result"] = {"status": "SERVING", "service": "tokenizer"}
+                elif method == "Tokenize":
+                    params = req.get("params") or {}
+                    role = params.get("role")
+                    content = params.get("content")
+                    if not role or content is None:
+                        raise ValueError("missing required fields: role or content")
+                    message = {"role": role, "content": content}
+                    if params.get("name"):
+                        message["name"] = params["name"]
+                    model = str(params.get("model") or "gpt-3.5-turbo")
+                    tokens = num_tokens_from_messages([message], model=model)
+                    rsp["result"] = {"num_tokens": tokens}
+                else:
+                    rsp["error"] = f"unknown zrpc method: {method}"
+            except Exception as e:
+                traceback.print_exc()
+                rsp["error"] = str(e)
+            write_frame(self.wfile, json.dumps(rsp, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+class ZRPCServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main():
+    encoding_cache["cl100k_base"] = tiktoken.get_encoding("cl100k_base")
+    host = os.environ.get("TOKENIZER_HOST", "127.0.0.1")
+    port = int(os.environ.get("TOKENIZER_PORT", "3002"))
+    print(f"[HyperAI Tokenizer] zRPC 服务启动: {host}:{port}")
+    ZRPCServer((host, port), ZRPCHandler).serve_forever()
 
 
 if __name__ == "__main__":
-    # 仅监听 127.0.0.1:3002，仅供内部微服务调用（Dockerfile 内自动切换为 0.0.0.0）
-    app.run(host="127.0.0.1", port=3002, threaded=True)
+    main()

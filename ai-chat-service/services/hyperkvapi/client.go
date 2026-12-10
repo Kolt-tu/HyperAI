@@ -2,9 +2,11 @@ package hyperkvapi
 
 import (
 	"ai-chat-service/pkg/config"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -65,10 +67,62 @@ type LookupResult struct {
 	QA         *CachedQA `json:"qa,omitempty"`
 }
 
+// LLMMessage 为通过 hyperkv-api 转发给公有大模型的消息格式
+type LLMMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	Name    string `json:"name,omitempty"`
+}
+
+// LLMChatRequest 为通过 hyperkv-api 代理调用公有大模型的统一请求体
+type LLMChatRequest struct {
+	Model               string       `json:"model"`
+	Messages            []LLMMessage `json:"messages"`
+	Temperature         float32      `json:"temperature"`
+	TopP                float32      `json:"top_p"`
+	PresencePenalty     float32      `json:"presence_penalty"`
+	FrequencyPenalty    float32      `json:"frequency_penalty"`
+	MaxTokens           int          `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int          `json:"max_completion_tokens,omitempty"`
+	ReasoningEffort     string       `json:"reasoning_effort,omitempty"`
+}
+
+type LLMUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+type LLMChatResponse struct {
+	ID           string   `json:"id"`
+	Model        string   `json:"model"`
+	Content      string   `json:"content"`
+	FinishReason string   `json:"finish_reason"`
+	Usage        LLMUsage `json:"usage"`
+}
+
+type LLMStreamChunk struct {
+	ID           string    `json:"id,omitempty"`
+	Model        string    `json:"model,omitempty"`
+	Delta        string    `json:"delta,omitempty"`
+	Reasoning    string    `json:"reasoning,omitempty"`
+	FinishReason string    `json:"finish_reason,omitempty"`
+	Usage        *LLMUsage `json:"usage,omitempty"`
+	Error        string    `json:"error,omitempty"`
+}
+
 var (
 	baseAddr   string
 	httpClient = &http.Client{
 		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        100,
+			MaxIdleConnsPerHost: 30,
+			IdleConnTimeout:     90 * time.Second,
+		},
+	}
+	// streamHTTPClient 不设全局 Client.Timeout，由请求级 ctx 与空闲超时看门狗精确控制长流生命周期
+	streamHTTPClient = &http.Client{
 		Transport: &http.Transport{
 			MaxIdleConns:        100,
 			MaxIdleConnsPerHost: 30,
@@ -276,4 +330,91 @@ func GetStats(ctx context.Context) (*StatsSnapshot, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// ChatCompletion 通过 hyperkv-api 代理非流式调用公有大模型
+func ChatCompletion(ctx context.Context, reqBody *LLMChatRequest) (*LLMChatResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	bts, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint("/v1/llm/chat"), bytes.NewReader(bts))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	rsp, err := streamHTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(rsp.Body).Decode(&errBody)
+		if errBody.Error != "" {
+			return nil, fmt.Errorf("hyperkv-api /v1/llm/chat: %s", errBody.Error)
+		}
+		return nil, fmt.Errorf("hyperkv-api /v1/llm/chat: http %d", rsp.StatusCode)
+	}
+	out := &LLMChatResponse{}
+	if err := json.NewDecoder(rsp.Body).Decode(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ChatCompletionStream 通过 hyperkv-api 代理流式调用公有大模型，消费 NDJSON 分片
+func ChatCompletionStream(ctx context.Context, reqBody *LLMChatRequest, onChunk func(LLMStreamChunk) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	bts, err := json.Marshal(reqBody)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint("/v1/llm/chat/stream"), bytes.NewReader(bts))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	rsp, err := streamHTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(rsp.Body).Decode(&errBody)
+		if errBody.Error != "" {
+			return fmt.Errorf("hyperkv-api /v1/llm/chat/stream: %s", errBody.Error)
+		}
+		return fmt.Errorf("hyperkv-api /v1/llm/chat/stream: http %d", rsp.StatusCode)
+	}
+
+	sc := bufio.NewScanner(rsp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var chunk LLMStreamChunk
+		if err := json.Unmarshal([]byte(line), &chunk); err != nil {
+			return fmt.Errorf("decode llm stream chunk: %w", err)
+		}
+		if chunk.Error != "" {
+			return errors.New(chunk.Error)
+		}
+		if err := onChunk(chunk); err != nil {
+			return err
+		}
+	}
+	return sc.Err()
 }
