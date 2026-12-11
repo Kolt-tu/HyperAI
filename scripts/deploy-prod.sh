@@ -83,9 +83,9 @@ KVSTORE_TAG="$(service_tag kvstore)"
 TOKENIZER_TAG="$(service_tag tokenizer zrpc)"
 EMBEDDING_TAG="$(service_tag embedding zrpc)"
 HYPERKV_API_TAG="$(service_tag hyperkv-api zrpc)"
-FILTER_TAG="$(service_tag keywords-filter zrpc)"
-SERVICE_TAG="$(service_tag ai-chat-service zrpc)"
-BACKEND_TAG="$(service_tag ai-chat-backend zrpc)"
+FILTER_TAG="$(service_tag keywords-filter)"
+SERVICE_TAG="$(service_tag ai-chat-service)"
+BACKEND_TAG="$(service_tag ai-chat-backend)"
 
 export IMAGE_TAG CONFIG_HASH PROD_PUBLISH_PORT KVSTORE_PUBLISH_PORT
 export LLM_API_KEY LLM_BASE_URL LLM_PROXY_URL LLM_MODEL LLM_REASONING_EFFORT LLM_STREAM_IDLE_TIMEOUT SEMANTIC_THRESHOLD

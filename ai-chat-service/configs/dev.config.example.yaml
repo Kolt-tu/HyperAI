@@ -28,4 +28,4 @@ dependOn:
     address: "127.0.0.1:50054"
     accessToken: "aichat-local-dev-token-2026"
   hyperkvApi:
-    address: "http://127.0.0.1:8090"
+    address: "127.0.0.1:50056"

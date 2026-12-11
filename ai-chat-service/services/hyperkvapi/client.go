@@ -2,18 +2,19 @@ package hyperkvapi
 
 import (
 	"ai-chat-service/pkg/config"
-	"bufio"
-	"bytes"
+	pb "ai-chat-service/services/hyperkvapi/proto"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
+	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sashabaranov/go-openai"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health/grpc_health_v1"
 )
 
 // CachedQA 对应 cache-system 返回的结构化问答缓存条目
@@ -110,134 +111,146 @@ type LLMStreamChunk struct {
 }
 
 var (
-	baseAddr   string
-	httpClient = &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 30,
-			IdleConnTimeout:     90 * time.Second,
-		},
-	}
-	// streamHTTPClient 不设全局 Client.Timeout，由请求级 ctx 与空闲超时看门狗精确控制长流生命周期
-	streamHTTPClient = &http.Client{
-		Transport: &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 30,
-			IdleConnTimeout:     90 * time.Second,
-		},
-	}
+	targetAddr string
+	clientOnce sync.Once
+	grpcConn   *grpc.ClientConn
+	grpcClient pb.HyperKVServiceClient
+	connErr    error
 )
 
 func resolveAddr(cnf *config.Config) string {
-	if cnf != nil && strings.TrimSpace(cnf.DependOn.HyperKVAPI.Address) != "" {
-		return strings.TrimRight(cnf.DependOn.HyperKVAPI.Address, "/")
+	addr := ""
+	if cnf != nil {
+		addr = strings.TrimSpace(cnf.DependOn.HyperKVAPI.Address)
 	}
-	return "http://hyperkv-api:8090"
+	addr = strings.TrimPrefix(addr, "http://")
+	addr = strings.TrimPrefix(addr, "https://")
+	addr = strings.TrimRight(addr, "/")
+	if addr == "" {
+		return "hyperkv-api:50056"
+	}
+	return addr
 }
 
-// Init 初始化与 cache-system (hyperkv-api) 的 HTTP 长连接并等待其健康就绪
+func getClient() (pb.HyperKVServiceClient, error) {
+	clientOnce.Do(func() {
+		if targetAddr == "" {
+			targetAddr = resolveAddr(config.GetConfig())
+		}
+		grpcConn, connErr = grpc.NewClient(
+			targetAddr,
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		)
+		if connErr == nil {
+			grpcClient = pb.NewHyperKVServiceClient(grpcConn)
+		}
+	})
+	if connErr != nil {
+		return nil, connErr
+	}
+	return grpcClient, nil
+}
+
+// Init 初始化与 cache-system (hyperkv-api) 的 gRPC 长连接并等待其 Health 就绪
 func Init(cnf *config.Config) {
-	baseAddr = resolveAddr(cnf)
+	targetAddr = resolveAddr(cnf)
+	if _, err := getClient(); err != nil {
+		panic(fmt.Errorf("hyperkv-api grpc dial failed (%s): %w", targetAddr, err))
+	}
+	hc := grpc_health_v1.NewHealthClient(grpcConn)
 	var lastErr error
-	for i := 0; i < 20; i++ {
-		req, _ := http.NewRequest(http.MethodGet, baseAddr+"/health", nil)
-		resp, err := httpClient.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
-			}
-			lastErr = fmt.Errorf("status %d", resp.StatusCode)
-		} else {
+	for i := 0; i < 30; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		rsp, err := hc.Check(ctx, &grpc_health_v1.HealthCheckRequest{})
+		cancel()
+		if err == nil && rsp.GetStatus() == grpc_health_v1.HealthCheckResponse_SERVING {
+			return
+		}
+		if err != nil {
 			lastErr = err
+		} else {
+			lastErr = fmt.Errorf("status %s", rsp.GetStatus())
 		}
 		time.Sleep(1 * time.Second)
 	}
-	panic(fmt.Errorf("hyperkv-api connect failed after retries (%s): %w", baseAddr, lastErr))
+	panic(fmt.Errorf("hyperkv-api connect failed after retries (%s): %w", targetAddr, lastErr))
 }
 
-func endpoint(path string) string {
-	if baseAddr == "" {
-		return resolveAddr(config.GetConfig()) + path
-	}
-	return baseAddr + path
-}
-
-func doJSON(ctx context.Context, method, path string, in, out any) error {
-	var bodyReader *bytes.Reader
-	if in != nil {
-		bts, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		bodyReader = bytes.NewReader(bts)
-	} else {
-		bodyReader = bytes.NewReader(nil)
-	}
+func unaryCtx(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint(path), bodyReader)
-	if err != nil {
-		return err
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	rsp, err := httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer rsp.Body.Close()
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		var errBody struct {
-			Error string `json:"error"`
-		}
-		_ = json.NewDecoder(rsp.Body).Decode(&errBody)
-		if errBody.Error != "" {
-			return fmt.Errorf("hyperkv-api %s: %s", path, errBody.Error)
-		}
-		return fmt.Errorf("hyperkv-api %s: http %d", path, rsp.StatusCode)
-	}
-	if out != nil {
-		return json.NewDecoder(rsp.Body).Decode(out)
-	}
-	return nil
+	return context.WithTimeout(ctx, d)
 }
 
 // LookupCache 请求 cache-system 在 HyperKV Slave 上执行精确 GET 与语义 VSEARCH
 func LookupCache(ctx context.Context, query string, enableCache, enableSemantic bool, threshold float32) (*LookupResult, error) {
-	req := struct {
-		Query             string  `json:"query"`
-		EnableCache       bool    `json:"enable_cache"`
-		EnableSemantic    bool    `json:"enable_semantic"`
-		SemanticThreshold float32 `json:"semantic_threshold"`
-	}{
+	c, err := getClient()
+	if err != nil {
+		return nil, err
+	}
+	cctx, cancel := unaryCtx(ctx, 10*time.Second)
+	defer cancel()
+
+	rsp, err := c.LookupCache(cctx, &pb.LookupCacheRequest{
 		Query:             query,
 		EnableCache:       enableCache,
 		EnableSemantic:    enableSemantic,
 		SemanticThreshold: threshold,
-	}
-	out := &LookupResult{}
-	if err := doJSON(ctx, http.MethodPost, "/v1/cache/lookup", req, out); err != nil {
+	})
+	if err != nil {
 		return nil, err
+	}
+	out := &LookupResult{
+		Hit:        rsp.GetHit(),
+		IsSemantic: rsp.GetIsSemantic(),
+		Similarity: rsp.GetSimilarity(),
+		Vector:     rsp.GetVector(),
+	}
+	if qa := rsp.GetQa(); qa != nil {
+		out.QA = &CachedQA{
+			Question:         qa.GetQuestion(),
+			Answer:           qa.GetAnswer(),
+			PromptTokens:     int(qa.GetPromptTokens()),
+			CompletionTokens: int(qa.GetCompletionTokens()),
+			TotalTokens:      int(qa.GetTotalTokens()),
+			Model:            qa.GetModel(),
+			CreatedAt:        qa.GetCreatedAt(),
+		}
 	}
 	return out, nil
 }
 
 // SaveCache 请求 cache-system 生成缺失向量并写入 HyperKV Master（同步到 Slave）
 func SaveCache(ctx context.Context, qa *CachedQA, vec []float32, enableSemantic bool) error {
-	req := struct {
-		QA             *CachedQA `json:"qa"`
-		Vector         []float32 `json:"vector,omitempty"`
-		EnableSemantic bool      `json:"enable_semantic"`
-	}{
-		QA:             qa,
+	c, err := getClient()
+	if err != nil {
+		return err
+	}
+	cctx, cancel := unaryCtx(ctx, 10*time.Second)
+	defer cancel()
+
+	var pbQA *pb.CachedQA
+	if qa != nil {
+		pbQA = &pb.CachedQA{
+			Question:         qa.Question,
+			Answer:           qa.Answer,
+			PromptTokens:     int32(qa.PromptTokens),
+			CompletionTokens: int32(qa.CompletionTokens),
+			TotalTokens:      int32(qa.TotalTokens),
+			Model:            qa.Model,
+			CreatedAt:        qa.CreatedAt,
+		}
+	}
+	_, err = c.SaveCache(cctx, &pb.SaveCacheRequest{
+		Qa:             pbQA,
 		Vector:         vec,
 		EnableSemantic: enableSemantic,
-	}
-	return doJSON(ctx, http.MethodPost, "/v1/cache/save", req, nil)
+	})
+	return err
 }
 
 // GetTokens 通过 cache-system 调用内部 tokenizer 服务计算 Token 数
@@ -245,177 +258,232 @@ func GetTokens(ctx context.Context, msg *openai.ChatCompletionMessage, model str
 	if msg == nil {
 		return 0, nil
 	}
-	if ctx == nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
+	c, err := getClient()
+	if err != nil {
+		return 0, err
 	}
-	req := struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
-		Name    string `json:"name,omitempty"`
-		Model   string `json:"model"`
-	}{
+	cctx, cancel := unaryCtx(ctx, 5*time.Second)
+	defer cancel()
+
+	rsp, err := c.GetTokens(cctx, &pb.GetTokensRequest{
 		Role:    msg.Role,
 		Content: msg.Content,
 		Name:    msg.Name,
 		Model:   model,
-	}
-	var out struct {
-		NumTokens int `json:"num_tokens"`
-	}
-	if err := doJSON(ctx, http.MethodPost, "/v1/tokens", req, &out); err != nil {
+	})
+	if err != nil {
 		return 0, err
 	}
-	return out.NumTokens, nil
+	return int(rsp.GetNumTokens()), nil
 }
 
 func GetContext(ctx context.Context, key string) (string, bool, error) {
-	var out struct {
-		Found bool   `json:"found"`
-		Value string `json:"value"`
-	}
-	err := doJSON(ctx, http.MethodGet, "/v1/context?key="+url.QueryEscape(key), nil, &out)
+	c, err := getClient()
 	if err != nil {
 		return "", false, err
 	}
-	return out.Value, out.Found, nil
+	cctx, cancel := unaryCtx(ctx, 5*time.Second)
+	defer cancel()
+
+	rsp, err := c.GetContext(cctx, &pb.GetContextRequest{Key: key})
+	if err != nil {
+		return "", false, err
+	}
+	return rsp.GetValue(), rsp.GetFound(), nil
 }
 
 func SetContext(ctx context.Context, key, value string, ttlSeconds int) error {
-	req := struct {
-		Key        string `json:"key"`
-		Value      string `json:"value"`
-		TTLSeconds int    `json:"ttl_seconds"`
-	}{
+	c, err := getClient()
+	if err != nil {
+		return err
+	}
+	cctx, cancel := unaryCtx(ctx, 5*time.Second)
+	defer cancel()
+
+	_, err = c.SetContext(cctx, &pb.SetContextRequest{
 		Key:        key,
 		Value:      value,
-		TTLSeconds: ttlSeconds,
-	}
-	return doJSON(ctx, http.MethodPost, "/v1/context", req, nil)
+		TtlSeconds: int32(ttlSeconds),
+	})
+	return err
 }
 
 func SaveChatRecord(ctx context.Context, rec *ChatRecord) (int64, error) {
-	var out struct {
-		ID int64 `json:"id"`
+	if rec == nil {
+		return 0, nil
 	}
-	if err := doJSON(ctx, http.MethodPost, "/v1/records", rec, &out); err != nil {
+	c, err := getClient()
+	if err != nil {
 		return 0, err
 	}
-	return out.ID, nil
+	cctx, cancel := unaryCtx(ctx, 5*time.Second)
+	defer cancel()
+
+	rsp, err := c.SaveChatRecord(cctx, &pb.ChatRecord{
+		Id:              rec.ID,
+		UserMsg:         rec.UserMsg,
+		UserMsgTokens:   int32(rec.UserMsgTokens),
+		UserMsgKeywords: rec.UserMsgKeywords,
+		AiMsg:           rec.AIMsg,
+		AiMsgTokens:     int32(rec.AIMsgTokens),
+		ReqTokens:       int32(rec.ReqTokens),
+		Source:          rec.Source,
+		Model:           rec.Model,
+		CreatedAt:       rec.CreatedAt,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return rsp.GetId(), nil
 }
 
 func RecordCacheHit(ctx context.Context, isSemantic bool, savedTokens int) error {
-	req := struct {
-		IsSemantic  bool `json:"is_semantic"`
-		SavedTokens int  `json:"saved_tokens"`
-	}{
-		IsSemantic:  isSemantic,
-		SavedTokens: savedTokens,
+	c, err := getClient()
+	if err != nil {
+		return err
 	}
-	return doJSON(ctx, http.MethodPost, "/v1/stats/hit", req, nil)
+	cctx, cancel := unaryCtx(ctx, 5*time.Second)
+	defer cancel()
+
+	_, err = c.RecordCacheHit(cctx, &pb.RecordCacheHitRequest{
+		IsSemantic:  isSemantic,
+		SavedTokens: int32(savedTokens),
+	})
+	return err
 }
 
 func RecordLLMUsage(ctx context.Context, consumedTokens int) error {
-	req := struct {
-		ConsumedTokens int `json:"consumed_tokens"`
-	}{
-		ConsumedTokens: consumedTokens,
+	c, err := getClient()
+	if err != nil {
+		return err
 	}
-	return doJSON(ctx, http.MethodPost, "/v1/stats/llm", req, nil)
+	cctx, cancel := unaryCtx(ctx, 5*time.Second)
+	defer cancel()
+
+	_, err = c.RecordLLMUsage(cctx, &pb.RecordLLMUsageRequest{
+		ConsumedTokens: int32(consumedTokens),
+	})
+	return err
 }
 
 func GetStats(ctx context.Context) (*StatsSnapshot, error) {
-	out := &StatsSnapshot{}
-	if err := doJSON(ctx, http.MethodGet, "/v1/stats", nil, out); err != nil {
+	c, err := getClient()
+	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	cctx, cancel := unaryCtx(ctx, 5*time.Second)
+	defer cancel()
+
+	rsp, err := c.GetStats(cctx, &pb.Empty{})
+	if err != nil {
+		return nil, err
+	}
+	return &StatsSnapshot{
+		Product:        rsp.GetProduct(),
+		Engine:         rsp.GetEngine(),
+		TokensConsumed: rsp.GetTokensConsumed(),
+		TokensSaved:    rsp.GetTokensSaved(),
+		TokenSaveRate:  rsp.GetTokenSaveRate(),
+		LLMCalls:       rsp.GetLlmCalls(),
+		ExactHits:      rsp.GetExactHits(),
+		SemanticHits:   rsp.GetSemanticHits(),
+		CacheHitRate:   rsp.GetCacheHitRate(),
+		TotalRecords:   rsp.GetTotalRecords(),
+		VectorCount:    rsp.GetVectorCount(),
+	}, nil
 }
 
-// ChatCompletion 通过 hyperkv-api 代理非流式调用公有大模型
+func toProtoLLMRequest(reqBody *LLMChatRequest) *pb.LLMChatRequest {
+	msgs := make([]*pb.LLMMessage, 0, len(reqBody.Messages))
+	for _, m := range reqBody.Messages {
+		msgs = append(msgs, &pb.LLMMessage{
+			Role:    m.Role,
+			Content: m.Content,
+			Name:    m.Name,
+		})
+	}
+	return &pb.LLMChatRequest{
+		Model:               reqBody.Model,
+		Messages:            msgs,
+		Temperature:         reqBody.Temperature,
+		TopP:                reqBody.TopP,
+		PresencePenalty:     reqBody.PresencePenalty,
+		FrequencyPenalty:    reqBody.FrequencyPenalty,
+		MaxTokens:           int32(reqBody.MaxTokens),
+		MaxCompletionTokens: int32(reqBody.MaxCompletionTokens),
+		ReasoningEffort:     reqBody.ReasoningEffort,
+	}
+}
+
+// ChatCompletion 通过 hyperkv-api (gRPC) 代理非流式调用公有大模型
 func ChatCompletion(ctx context.Context, reqBody *LLMChatRequest) (*LLMChatResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	bts, err := json.Marshal(reqBody)
+	c, err := getClient()
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint("/v1/llm/chat"), bytes.NewReader(bts))
+	rsp, err := c.ChatCompletion(ctx, toProtoLLMRequest(reqBody))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	rsp, err := streamHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
+	out := &LLMChatResponse{
+		ID:           rsp.GetId(),
+		Model:        rsp.GetModel(),
+		Content:      rsp.GetContent(),
+		FinishReason: rsp.GetFinishReason(),
 	}
-	defer rsp.Body.Close()
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		var errBody struct {
-			Error string `json:"error"`
+	if u := rsp.GetUsage(); u != nil {
+		out.Usage = LLMUsage{
+			PromptTokens:     int(u.GetPromptTokens()),
+			CompletionTokens: int(u.GetCompletionTokens()),
+			TotalTokens:      int(u.GetTotalTokens()),
 		}
-		_ = json.NewDecoder(rsp.Body).Decode(&errBody)
-		if errBody.Error != "" {
-			return nil, fmt.Errorf("hyperkv-api /v1/llm/chat: %s", errBody.Error)
-		}
-		return nil, fmt.Errorf("hyperkv-api /v1/llm/chat: http %d", rsp.StatusCode)
-	}
-	out := &LLMChatResponse{}
-	if err := json.NewDecoder(rsp.Body).Decode(out); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
 
-// ChatCompletionStream 通过 hyperkv-api 代理流式调用公有大模型，消费 NDJSON 分片
+// ChatCompletionStream 通过 hyperkv-api (gRPC Server-Streaming) 代理流式调用公有大模型
 func ChatCompletionStream(ctx context.Context, reqBody *LLMChatRequest, onChunk func(LLMStreamChunk) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	bts, err := json.Marshal(reqBody)
+	c, err := getClient()
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint("/v1/llm/chat/stream"), bytes.NewReader(bts))
+	stream, err := c.ChatCompletionStream(ctx, toProtoLLMRequest(reqBody))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	rsp, err := streamHTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer rsp.Body.Close()
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		var errBody struct {
-			Error string `json:"error"`
+	for {
+		chunk, err := stream.Recv()
+		if err == io.EOF {
+			return nil
 		}
-		_ = json.NewDecoder(rsp.Body).Decode(&errBody)
-		if errBody.Error != "" {
-			return fmt.Errorf("hyperkv-api /v1/llm/chat/stream: %s", errBody.Error)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("hyperkv-api /v1/llm/chat/stream: http %d", rsp.StatusCode)
-	}
-
-	sc := bufio.NewScanner(rsp.Body)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+		if chunk.GetError() != "" {
+			return errors.New(chunk.GetError())
 		}
-		var chunk LLMStreamChunk
-		if err := json.Unmarshal([]byte(line), &chunk); err != nil {
-			return fmt.Errorf("decode llm stream chunk: %w", err)
+		out := LLMStreamChunk{
+			ID:           chunk.GetId(),
+			Model:        chunk.GetModel(),
+			Delta:        chunk.GetDelta(),
+			Reasoning:    chunk.GetReasoning(),
+			FinishReason: chunk.GetFinishReason(),
 		}
-		if chunk.Error != "" {
-			return errors.New(chunk.Error)
+		if u := chunk.GetUsage(); u != nil {
+			out.Usage = &LLMUsage{
+				PromptTokens:     int(u.GetPromptTokens()),
+				CompletionTokens: int(u.GetCompletionTokens()),
+				TotalTokens:      int(u.GetTotalTokens()),
+			}
 		}
-		if err := onChunk(chunk); err != nil {
+		if err := onChunk(out); err != nil {
 			return err
 		}
 	}
-	return sc.Err()
 }

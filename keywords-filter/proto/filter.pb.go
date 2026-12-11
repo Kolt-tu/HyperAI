@@ -2,7 +2,7 @@
 // versions:
 // 	protoc-gen-go v1.36.12
 // 	protoc        v3.21.12
-// source: proto/filter.proto
+// source: filter.proto
 
 package proto
 
@@ -30,7 +30,7 @@ type FilterReq struct {
 
 func (x *FilterReq) Reset() {
 	*x = FilterReq{}
-	mi := &file_proto_filter_proto_msgTypes[0]
+	mi := &file_filter_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -42,7 +42,7 @@ func (x *FilterReq) String() string {
 func (*FilterReq) ProtoMessage() {}
 
 func (x *FilterReq) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_filter_proto_msgTypes[0]
+	mi := &file_filter_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55,7 +55,7 @@ func (x *FilterReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilterReq.ProtoReflect.Descriptor instead.
 func (*FilterReq) Descriptor() ([]byte, []int) {
-	return file_proto_filter_proto_rawDescGZIP(), []int{0}
+	return file_filter_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *FilterReq) GetText() string {
@@ -75,7 +75,7 @@ type ValidateRes struct {
 
 func (x *ValidateRes) Reset() {
 	*x = ValidateRes{}
-	mi := &file_proto_filter_proto_msgTypes[1]
+	mi := &file_filter_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -87,7 +87,7 @@ func (x *ValidateRes) String() string {
 func (*ValidateRes) ProtoMessage() {}
 
 func (x *ValidateRes) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_filter_proto_msgTypes[1]
+	mi := &file_filter_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -100,7 +100,7 @@ func (x *ValidateRes) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateRes.ProtoReflect.Descriptor instead.
 func (*ValidateRes) Descriptor() ([]byte, []int) {
-	return file_proto_filter_proto_rawDescGZIP(), []int{1}
+	return file_filter_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *ValidateRes) GetOk() bool {
@@ -126,7 +126,7 @@ type FindAllRes struct {
 
 func (x *FindAllRes) Reset() {
 	*x = FindAllRes{}
-	mi := &file_proto_filter_proto_msgTypes[2]
+	mi := &file_filter_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -138,7 +138,7 @@ func (x *FindAllRes) String() string {
 func (*FindAllRes) ProtoMessage() {}
 
 func (x *FindAllRes) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_filter_proto_msgTypes[2]
+	mi := &file_filter_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -151,7 +151,7 @@ func (x *FindAllRes) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FindAllRes.ProtoReflect.Descriptor instead.
 func (*FindAllRes) Descriptor() ([]byte, []int) {
-	return file_proto_filter_proto_rawDescGZIP(), []int{2}
+	return file_filter_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *FindAllRes) GetKeywords() []string {
@@ -161,11 +161,11 @@ func (x *FindAllRes) GetKeywords() []string {
 	return nil
 }
 
-var File_proto_filter_proto protoreflect.FileDescriptor
+var File_filter_proto protoreflect.FileDescriptor
 
-const file_proto_filter_proto_rawDesc = "" +
+const file_filter_proto_rawDesc = "" +
 	"\n" +
-	"\x12proto/filter.proto\x12\x1akeywords_filter.zvoice.com\"\x1f\n" +
+	"\ffilter.proto\x12\x1akeywords_filter.zvoice.com\"\x1f\n" +
 	"\tFilterReq\x12\x12\n" +
 	"\x04text\x18\x01 \x01(\tR\x04text\"7\n" +
 	"\vValidateRes\x12\x0e\n" +
@@ -179,24 +179,24 @@ const file_proto_filter_proto_rawDesc = "" +
 	"\aFindAll\x12%.keywords_filter.zvoice.com.FilterReq\x1a&.keywords_filter.zvoice.com.FindAllResB\x17Z\x15keywords-filter/protob\x06proto3"
 
 var (
-	file_proto_filter_proto_rawDescOnce sync.Once
-	file_proto_filter_proto_rawDescData []byte
+	file_filter_proto_rawDescOnce sync.Once
+	file_filter_proto_rawDescData []byte
 )
 
-func file_proto_filter_proto_rawDescGZIP() []byte {
-	file_proto_filter_proto_rawDescOnce.Do(func() {
-		file_proto_filter_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_proto_filter_proto_rawDesc), len(file_proto_filter_proto_rawDesc)))
+func file_filter_proto_rawDescGZIP() []byte {
+	file_filter_proto_rawDescOnce.Do(func() {
+		file_filter_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_filter_proto_rawDesc), len(file_filter_proto_rawDesc)))
 	})
-	return file_proto_filter_proto_rawDescData
+	return file_filter_proto_rawDescData
 }
 
-var file_proto_filter_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
-var file_proto_filter_proto_goTypes = []any{
+var file_filter_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_filter_proto_goTypes = []any{
 	(*FilterReq)(nil),   // 0: keywords_filter.zvoice.com.FilterReq
 	(*ValidateRes)(nil), // 1: keywords_filter.zvoice.com.ValidateRes
 	(*FindAllRes)(nil),  // 2: keywords_filter.zvoice.com.FindAllRes
 }
-var file_proto_filter_proto_depIdxs = []int32{
+var file_filter_proto_depIdxs = []int32{
 	0, // 0: keywords_filter.zvoice.com.Filter.Validate:input_type -> keywords_filter.zvoice.com.FilterReq
 	0, // 1: keywords_filter.zvoice.com.Filter.FindAll:input_type -> keywords_filter.zvoice.com.FilterReq
 	1, // 2: keywords_filter.zvoice.com.Filter.Validate:output_type -> keywords_filter.zvoice.com.ValidateRes
@@ -208,26 +208,26 @@ var file_proto_filter_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for field type_name
 }
 
-func init() { file_proto_filter_proto_init() }
-func file_proto_filter_proto_init() {
-	if File_proto_filter_proto != nil {
+func init() { file_filter_proto_init() }
+func file_filter_proto_init() {
+	if File_filter_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_filter_proto_rawDesc), len(file_proto_filter_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_filter_proto_rawDesc), len(file_filter_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
-		GoTypes:           file_proto_filter_proto_goTypes,
-		DependencyIndexes: file_proto_filter_proto_depIdxs,
-		MessageInfos:      file_proto_filter_proto_msgTypes,
+		GoTypes:           file_filter_proto_goTypes,
+		DependencyIndexes: file_filter_proto_depIdxs,
+		MessageInfos:      file_filter_proto_msgTypes,
 	}.Build()
-	File_proto_filter_proto = out.File
-	file_proto_filter_proto_goTypes = nil
-	file_proto_filter_proto_depIdxs = nil
+	File_filter_proto = out.File
+	file_filter_proto_goTypes = nil
+	file_filter_proto_depIdxs = nil
 }

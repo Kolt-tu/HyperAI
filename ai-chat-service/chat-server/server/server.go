@@ -322,7 +322,7 @@ func (s *chatService) ChatCompletion(ctx context.Context, in *proto.ChatCompleti
 
 func (s *chatService) ChatCompletionStream(in *proto.ChatCompletionRequest, stream ChatStreamServer) error {
 	startTime := time.Now()
-	// 跟随下游 zRPC 流上下文：浏览器点停止/断开时级联中止上游大模型请求，避免僵尸连接
+	// 跟随下游 gRPC 流上下文：浏览器点停止/断开时级联中止上游大模型请求，避免僵尸连接
 	reqCtx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
 	ctxCache := chat_context.NewKVStoreCache()

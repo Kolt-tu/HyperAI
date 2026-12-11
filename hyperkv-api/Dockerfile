@@ -22,5 +22,5 @@ WORKDIR /app
 COPY --from=builder /out/hyperkv-api /app/hyperkv-api
 RUN chmod +x /app/hyperkv-api
 
-EXPOSE 8090
+EXPOSE 8090 50056
 ENTRYPOINT ["./hyperkv-api"]

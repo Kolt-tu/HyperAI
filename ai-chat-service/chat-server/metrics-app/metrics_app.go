@@ -24,7 +24,7 @@ func NewStreamMiddleware(registry *prometheus.Registry) *StreamMiddleware {
 		Subsystem:   SUBSYSTEM,
 		Name:        "requests_total",
 		ConstLabels: map[string]string{"app": "ai_chat"},
-		Help:        "累计 zRPC 流式请求次数",
+		Help:        "累计 gRPC 流式请求次数",
 	}, []string{"full_method"})
 
 	gauge := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -63,7 +63,7 @@ func NewStreamMiddleware(registry *prometheus.Registry) *StreamMiddleware {
 	}
 }
 
-// Record 统计单次 zRPC 流式请求调用次数、小时分布与耗时
+// Record 统计单次 gRPC 流式请求调用次数、小时分布与耗时
 func (s *StreamMiddleware) Record(fullMethod string, fn func() error) error {
 	label := prometheus.Labels{"full_method": fullMethod}
 	s.handlerCounter.With(label).Inc()

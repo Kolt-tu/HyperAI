@@ -1,10 +1,9 @@
 # syntax=docker/dockerfile:1
-# Stage 0: 编译阶段（BuildKit 缓存挂载 + 共享 aichat/zrpc 模块，需以仓库根目录为构建上下文）
+# Stage 0: 编译阶段（BuildKit 缓存挂载，需以仓库根目录为构建上下文）
 FROM golang:1.26-alpine AS builder
 ENV GOPROXY=https://goproxy.cn,direct \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64
 
-COPY zrpc /src/zrpc
 WORKDIR /src/keywords-filter
 COPY keywords-filter/go.mod keywords-filter/go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download

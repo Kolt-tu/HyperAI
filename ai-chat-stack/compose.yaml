@@ -56,6 +56,7 @@ services:
       - ai-chat-net
     environment:
       LISTEN_ADDR: ":8090"
+      GRPC_LISTEN_ADDR: ":50056"
       MASTER_ADDR: "kvstore:2000"
       SLAVE_ADDR: "kvstore-slave:2000"
       EMBEDDING_ADDR: "embedding:3003"
@@ -200,8 +201,8 @@ services:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 50055 || exit 1"]
       interval: 5s
       timeout: 2s
-      retries: 3
-      start_period: 5s
+      retries: 5
+      start_period: 35s
     deploy:
       mode: replicated
       replicas: 1

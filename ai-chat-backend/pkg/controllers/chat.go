@@ -112,7 +112,7 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 		ParentMessageId: messageID,
 	}
 
-	// 浏览器断开（关闭页面/点停止）时级联取消 zRPC 流，及时释放上游大模型连接
+	// 浏览器断开（关闭页面/点停止）时级联取消 gRPC 流，及时释放上游大模型连接
 	baseCtx, cancel := context.WithCancel(ctx.Request.Context())
 	defer cancel()
 	in := &chat_proto.ChatCompletionRequest{
@@ -136,11 +136,10 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 
 	stream, err := ai_chat_service.OpenChatStream(baseCtx, in)
 	if err != nil {
-		log.Error("调用 ai-chat-service (zRPC) 失败: ", err)
+		log.Error("调用 ai-chat-service (gRPC) 失败: ", err)
 		ctx.JSON(200, gin.H{"status": "Fail", "message": fmt.Sprintf("%v", err), "data": nil})
 		return
 	}
-	defer stream.Close()
 
 	ctx.Header("Content-Type", "application/octet-stream")
 	ctx.Header("Cache-Control", "no-cache")
@@ -150,8 +149,7 @@ func (c *ChatController) ChatProcess(ctx *gin.Context) {
 	go func() {
 		defer close(events)
 		for {
-			rsp := &chat_proto.ChatCompletionStreamResponse{}
-			err := stream.Recv(rsp)
+			rsp, err := stream.Recv()
 			if err != nil {
 				rsp = nil
 			}

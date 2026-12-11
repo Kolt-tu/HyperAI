@@ -7,11 +7,11 @@ import (
 )
 
 type FilterService interface {
-	Validate(ctx context.Context, in *proto.FilterReq) (*proto.ValidateRes, error)
-	FindAll(ctx context.Context, in *proto.FilterReq) (*proto.FindAllRes, error)
+	proto.FilterServer
 }
 
 type filterService struct {
+	proto.UnimplementedFilterServer
 	filter filter.IFilter
 }
 

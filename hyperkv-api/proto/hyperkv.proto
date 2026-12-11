@@ -1,0 +1,162 @@
+syntax = "proto3";
+option go_package = "hyperkv-api/proto";
+package hyperkv.zvoice.com;
+
+message Empty {}
+
+message OkResponse {
+  bool ok = 1;
+}
+
+message CachedQA {
+  string question = 1;
+  string answer = 2;
+  int32 prompt_tokens = 3;
+  int32 completion_tokens = 4;
+  int32 total_tokens = 5;
+  string model = 6;
+  int64 created_at = 7;
+}
+
+message LookupCacheRequest {
+  string query = 1;
+  bool enable_cache = 2;
+  bool enable_semantic = 3;
+  float semantic_threshold = 4;
+}
+
+message LookupCacheResponse {
+  bool hit = 1;
+  bool is_semantic = 2;
+  float similarity = 3;
+  repeated float vector = 4;
+  CachedQA qa = 5;
+}
+
+message SaveCacheRequest {
+  CachedQA qa = 1;
+  repeated float vector = 2;
+  bool enable_semantic = 3;
+}
+
+message GetTokensRequest {
+  string role = 1;
+  string content = 2;
+  string name = 3;
+  string model = 4;
+}
+
+message GetTokensResponse {
+  int32 num_tokens = 1;
+}
+
+message GetContextRequest {
+  string key = 1;
+}
+
+message GetContextResponse {
+  bool found = 1;
+  string value = 2;
+}
+
+message SetContextRequest {
+  string key = 1;
+  string value = 2;
+  int32 ttl_seconds = 3;
+}
+
+message ChatRecord {
+  int64 id = 1;
+  string user_msg = 2;
+  int32 user_msg_tokens = 3;
+  repeated string user_msg_keywords = 4;
+  string ai_msg = 5;
+  int32 ai_msg_tokens = 6;
+  int32 req_tokens = 7;
+  string source = 8;
+  string model = 9;
+  int64 created_at = 10;
+}
+
+message SaveChatRecordResponse {
+  int64 id = 1;
+}
+
+message RecordCacheHitRequest {
+  bool is_semantic = 1;
+  int32 saved_tokens = 2;
+}
+
+message RecordLLMUsageRequest {
+  int32 consumed_tokens = 1;
+}
+
+message StatsSnapshot {
+  string product = 1;
+  string engine = 2;
+  int64 tokens_consumed = 3;
+  int64 tokens_saved = 4;
+  double token_save_rate = 5;
+  int64 llm_calls = 6;
+  int64 exact_hits = 7;
+  int64 semantic_hits = 8;
+  double cache_hit_rate = 9;
+  int64 total_records = 10;
+  int64 vector_count = 11;
+}
+
+message LLMMessage {
+  string role = 1;
+  string content = 2;
+  string name = 3;
+}
+
+message LLMChatRequest {
+  string model = 1;
+  repeated LLMMessage messages = 2;
+  float temperature = 3;
+  float top_p = 4;
+  float presence_penalty = 5;
+  float frequency_penalty = 6;
+  int32 max_tokens = 7;
+  int32 max_completion_tokens = 8;
+  string reasoning_effort = 9;
+}
+
+message LLMUsage {
+  int32 prompt_tokens = 1;
+  int32 completion_tokens = 2;
+  int32 total_tokens = 3;
+}
+
+message LLMChatResponse {
+  string id = 1;
+  string model = 2;
+  string content = 3;
+  string finish_reason = 4;
+  LLMUsage usage = 5;
+}
+
+message LLMStreamChunk {
+  string id = 1;
+  string model = 2;
+  string delta = 3;
+  string reasoning = 4;
+  string finish_reason = 5;
+  LLMUsage usage = 6;
+  string error = 7;
+}
+
+service HyperKVService {
+  rpc LookupCache(LookupCacheRequest) returns (LookupCacheResponse);
+  rpc SaveCache(SaveCacheRequest) returns (OkResponse);
+  rpc GetTokens(GetTokensRequest) returns (GetTokensResponse);
+  rpc GetContext(GetContextRequest) returns (GetContextResponse);
+  rpc SetContext(SetContextRequest) returns (OkResponse);
+  rpc SaveChatRecord(ChatRecord) returns (SaveChatRecordResponse);
+  rpc RecordCacheHit(RecordCacheHitRequest) returns (OkResponse);
+  rpc RecordLLMUsage(RecordLLMUsageRequest) returns (OkResponse);
+  rpc GetStats(Empty) returns (StatsSnapshot);
+  rpc ChatCompletion(LLMChatRequest) returns (LLMChatResponse);
+  rpc ChatCompletionStream(LLMChatRequest) returns (stream LLMStreamChunk);
+}

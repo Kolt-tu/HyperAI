@@ -31,4 +31,4 @@ dependOn:
     address: "keywords:50054"
     accessToken: "${FILTER_TOKEN}"
   hyperkvApi:
-    address: "http://hyperkv-api:8090"
+    address: "hyperkv-api:50056"
