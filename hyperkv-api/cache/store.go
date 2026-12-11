@@ -8,6 +8,7 @@ import (
 	"hyperkv-api/resp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -93,10 +94,12 @@ type Store struct {
 	cacheTTLSeconds  int
 }
 
+const startupProbeRetries = 25
+
 func waitReady(addr, role string) (*resp.Pool, error) {
 	pool := resp.NewPool(addr)
 	var lastErr error
-	for i := 0; i < 15; i++ {
+	for i := 0; i < startupProbeRetries; i++ {
 		c, err := resp.Dial(addr)
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -118,7 +121,7 @@ func waitReady(addr, role string) (*resp.Pool, error) {
 func waitZRPCReady(addr, role string) (*zrpc.Pool, error) {
 	pool := zrpc.NewPool(addr)
 	var lastErr error
-	for i := 0; i < 15; i++ {
+	for i := 0; i < startupProbeRetries; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		err := pool.Call(ctx, "Health", "", nil, nil)
 		cancel()
@@ -131,7 +134,7 @@ func waitZRPCReady(addr, role string) (*zrpc.Pool, error) {
 	return nil, fmt.Errorf("zrpc %s connect failed (%s): %w", role, addr, lastErr)
 }
 
-// NewStore 初始化主从读写分离连接池及内部 zRPC 连接池（Master/Slave/Embedding/Tokenizer 均启动探活）
+// NewStore 初始化主从读写分离连接池及内部 zRPC 连接池（并发对 Master/Slave/Embedding/Tokenizer 执行启动探活）
 func NewStore(cfg Config) (*Store, error) {
 	if strings.TrimSpace(cfg.MasterAddr) == "" {
 		return nil, fmt.Errorf("master addr cannot be empty")
@@ -152,21 +155,49 @@ func NewStore(cfg Config) (*Store, error) {
 		cfg.CacheTTLSeconds = DefaultCacheTTLSeconds
 	}
 
-	masterPool, err := waitReady(cfg.MasterAddr, "master")
-	if err != nil {
-		return nil, err
-	}
-	slavePool, err := waitReady(cfg.SlaveAddr, "slave")
-	if err != nil {
-		return nil, err
-	}
-	embedPool, err := waitZRPCReady(cfg.EmbeddingAddr, "embedding")
-	if err != nil {
-		return nil, err
-	}
-	tokenizerPool, err := waitZRPCReady(cfg.TokenizerAddr, "tokenizer")
-	if err != nil {
-		return nil, err
+	var (
+		masterPool    *resp.Pool
+		slavePool     *resp.Pool
+		embedPool     *zrpc.Pool
+		tokenizerPool *zrpc.Pool
+		errs          [4]error
+		wg            sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		masterPool, errs[0] = waitReady(cfg.MasterAddr, "master")
+	}()
+	go func() {
+		defer wg.Done()
+		slavePool, errs[1] = waitReady(cfg.SlaveAddr, "slave")
+	}()
+	go func() {
+		defer wg.Done()
+		embedPool, errs[2] = waitZRPCReady(cfg.EmbeddingAddr, "embedding")
+	}()
+	go func() {
+		defer wg.Done()
+		tokenizerPool, errs[3] = waitZRPCReady(cfg.TokenizerAddr, "tokenizer")
+	}()
+	wg.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			if masterPool != nil {
+				masterPool.Close()
+			}
+			if slavePool != nil {
+				slavePool.Close()
+			}
+			if embedPool != nil {
+				embedPool.Close()
+			}
+			if tokenizerPool != nil {
+				tokenizerPool.Close()
+			}
+			return nil, err
+		}
 	}
 
 	return &Store{
