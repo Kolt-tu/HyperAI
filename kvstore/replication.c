@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <sched.h>
 #include <sys/time.h>
+#include <time.h>
 
 pthread_mutex_t g_data_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -24,12 +25,28 @@ pthread_mutex_t g_data_lock = PTHREAD_MUTEX_INITIALIZER;
 #define ATOMIC_ADD(x, v)  __atomic_add_fetch(&(x), (v), __ATOMIC_RELAXED)
 __thread int tl_repl_apply = 0;
 
-#define REPL_MAX_SLAVES       16
-#define REPL_OUTPUT_LIMIT     (512UL * 1024 * 1024)   // 从机积压超过 512MB 就断开它（防止慢从机拖垮主机内存）
+#define REPL_MAX_SLAVES             16
+#define REPL_OUTPUT_LIMIT           (512UL * 1024 * 1024)   // 从机积压超过 512MB 就断开它（防止慢从机拖垮主机内存）
+#define REPL_HEARTBEAT_SEC          10                      // Master 每 10 秒发送 PING 保活 Docker Swarm IPVS/NAT 隧道
+#define REPL_SLAVE_RECV_TIMEOUT_SEC 30                      // Slave 超过 30 秒收不到任何数据/心跳即判定半开死链并重连
 
 static void set_nodelay_nonblock(int fd, int nonblock) {
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));   // 命令很小，关掉 Nagle 降低复制延迟
+    // 开启内核 TCP Keepalive，防止 Docker Swarm overlay/IPVS 静默丢弃空闲长连接导致主从假死
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+#ifdef TCP_KEEPIDLE
+    int idle = 15;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+#endif
+#ifdef TCP_KEEPINTVL
+    int intvl = 5;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+#endif
+#ifdef TCP_KEEPCNT
+    int cnt = 3;
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+#endif
     if (nonblock) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
 }
 
@@ -335,11 +352,39 @@ static void master_accept(void) {
     }
 }
 
+static long long monotonic_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec;
+}
+
+static void master_send_heartbeats(void) {
+    static const char ping_cmd[] = "*1\r\n$4\r\nPING\r\n";
+    int need_send[REPL_MAX_SLAVES] = {0};
+
+    pthread_mutex_lock(&g_slaves_lock);
+    for (int j = 0; j < REPL_MAX_SLAVES; j++) {
+        repl_slave_t *s = &g_slaves[j];
+        if (s->state != SLAVE_ONLINE || s->in_sync || ATOMIC_GET(s->want_close)) continue;
+        if (cb_len(&s->pending) == 0 && cb_len(&s->sending) == 0) {
+            if (cb_append(&s->pending, ping_cmd, sizeof(ping_cmd) - 1) == 0) {
+                need_send[j] = 1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_slaves_lock);
+
+    for (int j = 0; j < REPL_MAX_SLAVES; j++) {
+        if (need_send[j]) slave_try_send(j);
+    }
+}
+
 static void *master_thread(void *arg) {
     (void)arg;
     struct epoll_event evs[64];
+    long long last_hb = monotonic_sec();
     while (1) {
-        int n = epoll_wait(g_repl_epfd, evs, 64, -1);
+        int n = epoll_wait(g_repl_epfd, evs, 64, 5000);
         for (int i = 0; i < n; i++) {
             int tag = (int)(int64_t)evs[i].data.u64;
             if (tag == TAG_LISTEN) {
@@ -357,6 +402,13 @@ static void *master_thread(void *arg) {
                 if (evs[i].events & (EPOLLERR | EPOLLHUP)) { slave_close(idx, "connection error"); continue; }
                 if (evs[i].events & EPOLLIN) slave_on_readable(idx);
                 if (g_slaves[idx].state != SLAVE_FREE && (evs[i].events & EPOLLOUT)) slave_try_send(idx);
+            }
+        }
+        long long now = monotonic_sec();
+        if (now - last_hb >= REPL_HEARTBEAT_SEC) {
+            last_hb = now;
+            if (ATOMIC_GET(g_online_slaves) > 0) {
+                master_send_heartbeats();
             }
         }
     }
@@ -475,6 +527,12 @@ static void *slave_thread(void *arg) {
             continue;
         }
 
+        // 设置读超时，防止对端静默断开或 IPVS 清理半开连接后永久卡死在 recv()
+        struct timeval rtv;
+        rtv.tv_sec = REPL_SLAVE_RECV_TIMEOUT_SEC;
+        rtv.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+
         while (1) {
             size_t avail = 0;
             char *wp = cb_reserve_write(&recv_cb, 16384, &avail);
@@ -482,6 +540,11 @@ static void *slave_thread(void *arg) {
 
             ssize_t n = recv(fd, wp, avail, 0);
             if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                LOG_WARN("replication: heartbeat timeout (%ds) from master %s:%d, reconnecting",
+                         REPL_SLAVE_RECV_TIMEOUT_SEC, g_master_ip, g_master_port);
+                break;
+            }
             if (n <= 0) break;
             cb_commit_write(&recv_cb, (size_t)n);
 

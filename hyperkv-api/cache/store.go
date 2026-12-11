@@ -94,7 +94,7 @@ type Store struct {
 	cacheTTLSeconds  int
 }
 
-const startupProbeRetries = 25
+const startupProbeRetries = 45
 
 func waitReady(addr, role string) (*resp.Pool, error) {
 	pool := resp.NewPool(addr)
