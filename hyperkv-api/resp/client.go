@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -223,23 +225,21 @@ func (c *Client) IncrBy(ctx context.Context, key string, delta int64) (int64, er
 	return strconv.ParseInt(res, 10, 64)
 }
 
-func encodeVectorCSV(vec []float32) string {
-	var b strings.Builder
-	b.Grow(len(vec) * 9)
+// encodeVectorBin 将 float32 向量编码为 "F32\0" + 小端原始字节流（RESP2 二进制安全传输）
+func encodeVectorBin(vec []float32) string {
+	buf := make([]byte, 4+len(vec)*4)
+	buf[0], buf[1], buf[2], buf[3] = 'F', '3', '2', 0
 	for i, v := range vec {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(strconv.FormatFloat(float64(v), 'f', 5, 32))
+		binary.LittleEndian.PutUint32(buf[4+i*4:], math.Float32bits(v))
 	}
-	return b.String()
+	return string(buf)
 }
 
 func (c *Client) VSet(ctx context.Context, key string, vec []float32) error {
 	if len(vec) == 0 {
 		return errors.New("hyperkv: empty vector")
 	}
-	_, err := c.do(ctx, "VSET", key, encodeVectorCSV(vec))
+	_, err := c.do(ctx, "VSET", key, encodeVectorBin(vec))
 	return err
 }
 
@@ -251,7 +251,7 @@ func (c *Client) VSearch(ctx context.Context, topK int, minScore float32, vec []
 		"VSEARCH",
 		strconv.Itoa(topK),
 		strconv.FormatFloat(float64(minScore), 'f', 4, 32),
-		encodeVectorCSV(vec),
+		encodeVectorBin(vec),
 	)
 	if err != nil {
 		return nil, err

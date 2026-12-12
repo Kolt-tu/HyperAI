@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -O3 -Wall -g
+CFLAGS = -O3 -march=native -ffast-math -Wall -g
 TARGET = kvstore
 TESTCASE = Testcase
 EBPF_TARGET = ebpf_sync

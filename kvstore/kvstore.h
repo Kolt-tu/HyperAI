@@ -207,9 +207,9 @@ typedef struct {
 void   kvs_vector_init(void);
 void   kvs_vector_destroy(void);
 size_t kvs_vector_count(void);
-int    kvs_vector_upsert(const char *key, const char *csv);
+int    kvs_vector_upsert(const char *key, const char *data, int len);
 int    kvs_vector_del(const char *key);
-int    kvs_vector_search(const char *csv, int topk, float min_score, kvs_vec_match_t *out, int max_out);
+int    kvs_vector_search(const char *data, int len, int topk, float min_score, kvs_vec_match_t *out, int max_out);
 void   kvs_vector_foreach(kvs_visit_fn fn, void *arg);
 
 #endif /* __KV_STORE_H__ */

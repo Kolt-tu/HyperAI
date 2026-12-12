@@ -241,9 +241,11 @@ static inline int u64_to_dec(char *dst, size_t v) {
     return len;
 }
 
-static int resp_encode_cmd(char **buf, int *cap, const char *op, const char *key, const char *value) {
-    size_t lo = strlen(op), lk = strlen(key), lv = value ? strlen(value) : 0;
-    size_t need = lo + lk + lv + 96;
+static int resp_encode_cmd_len(char **buf, int *cap, const char *op,
+                               const char *key, size_t lk,
+                               const char *value, size_t lv, int has_val) {
+    size_t lo = strlen(op);
+    size_t need = lo + lk + (has_val ? lv : 0) + 96;
     if (need > (size_t)*cap) {
         char *p = (char *)realloc(*buf, need);
         if (!p) return -1;
@@ -251,7 +253,7 @@ static int resp_encode_cmd(char **buf, int *cap, const char *op, const char *key
         *cap = (int)need;
     }
     char *w = *buf;
-    if (value) {
+    if (has_val) {
         memcpy(w, "*3\r\n$", 5); w += 5;
     } else {
         memcpy(w, "*2\r\n$", 5); w += 5;
@@ -263,14 +265,23 @@ static int resp_encode_cmd(char **buf, int *cap, const char *op, const char *key
     w += u64_to_dec(w, lk);
     *w++ = '\r'; *w++ = '\n';
     memcpy(w, key, lk); w += lk;
-    if (value) {
+    if (has_val) {
         memcpy(w, "\r\n$", 3); w += 3;
         w += u64_to_dec(w, lv);
         *w++ = '\r'; *w++ = '\n';
-        memcpy(w, value, lv); w += lv;
+        if (lv > 0) {
+            memcpy(w, value, lv); w += lv;
+        }
     }
     *w++ = '\r'; *w++ = '\n';
     return (int)(w - *buf);
+}
+
+static int resp_encode_cmd(char **buf, int *cap, const char *op, const char *key, const char *value) {
+    return resp_encode_cmd_len(
+        buf, cap, op, key, key ? strlen(key) : 0,
+        value, value ? strlen(value) : 0, value != NULL
+    );
 }
 
 #if ENABLE_RBTREE
@@ -390,11 +401,17 @@ static inline int kvs_is_expired_now(const char *key, uint64_t now) {
     return (exp > 0 && now >= exp) ? 1 : 0;
 }
 
+static inline void propagate(const char *cmd, const char *key, const char *value);
+
 static inline int kvs_expire_check_and_purge(char *key) {
     if (g_expire_count == 0) return 0;
     uint64_t exp = kvs_expire_get(key);
     if (exp == 0 || kvs_now_ms() < exp) return 0;
     kvs_expire_del(key);
+    kvs_vector_del(key);
+    if (!flag_load && g_config.role == KVS_ROLE_MASTER) {
+        propagate("DEL", key, NULL);
+    }
     g_engines[KVS_DEFAULT_ENGINE].del(key);
     snap_mark_full_dirty();
     return 1;
@@ -410,6 +427,10 @@ static void kvs_expire_active_sweep(int max_buckets) {
             if (now >= (*pp)->expire_at_ms) {
                 kvs_expire_node_t *victim = *pp;
                 *pp = victim->next;
+                kvs_vector_del(victim->key);
+                if (!flag_load && g_config.role == KVS_ROLE_MASTER) {
+                    propagate("DEL", victim->key, NULL);
+                }
                 g_engines[KVS_DEFAULT_ENGINE].del(victim->key);
                 kvs_free(victim->key);
                 kvs_free(victim);
@@ -988,12 +1009,12 @@ void kvs_conn_cleanup(kvs_chainbuf_t *wbuf) {
     }
 }
 
-static inline void propagate(const char *cmd, const char *key, const char *value) {
+static inline void propagate_bin(const char *cmd, const char *key, int klen, const char *value, int vlen) {
     if (flag_load || g_config.role != KVS_ROLE_MASTER) return;
     int do_journal = (g_config.persistence == KVS_PERSIST_JOURNAL);
     int do_repl    = (!__atomic_load_n(&g_ebpf_sync_active, __ATOMIC_RELAXED) && repl_has_slaves());
     if (!do_journal && !do_repl) return;
-    if (!key || key[0] == '\0') return;
+    if (!key || klen <= 0) return;
 
     char op[16];
     int i = 0;
@@ -1002,10 +1023,14 @@ static inline void propagate(const char *cmd, const char *key, const char *value
 
     static __thread char *buf = NULL;
     static __thread int   buf_cap = 0;
-    int n = resp_encode_cmd(&buf, &buf_cap, op, key, value);
+    int n = resp_encode_cmd_len(&buf, &buf_cap, op, key, (size_t)klen, value, (size_t)vlen, value != NULL);
     if (n <= 0) return;
     if (do_journal) journal_feed(buf, (size_t)n);
     if (do_repl)    repl_feed(buf, (size_t)n);
+}
+
+static inline void propagate(const char *cmd, const char *key, const char *value) {
+    propagate_bin(cmd, key, key ? (int)strlen(key) : 0, value, value ? (int)strlen(value) : 0);
 }
 
 static inline void propagate_set(const char *key, int klen, const char *value, int vlen) {
@@ -1243,6 +1268,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         if (ttl_val <= 0) {
             kvs_expire_del(argv[1]);
             kvs_hash_del(&global_hash, argv[1]);
+            kvs_vector_del(argv[1]);
             snap_mark_full_dirty();
             propagate("DEL", argv[1], NULL);
             return out_int(o, 1);
@@ -1263,6 +1289,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         if (expire_at <= kvs_now_ms()) {
             kvs_expire_del(argv[1]);
             kvs_hash_del(&global_hash, argv[1]);
+            kvs_vector_del(argv[1]);
             snap_mark_full_dirty();
             if (!flag_load) propagate("DEL", argv[1], NULL);
             return out_int(o, 1);
@@ -1327,10 +1354,10 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
     if (strcasecmp(cmd, "VSET") == 0) {
         if (argc != 3) return wrong_args(o, cmd);
         if (readonly_reject(o)) return;
-        if (kvs_vector_upsert(argv[1], argv[2]) != 0) {
+        if (kvs_vector_upsert(argv[1], argv[2], argl[2]) != 0) {
             return out_error(o, "ERR invalid vector data");
         }
-        propagate("VSET", argv[1], argv[2]);
+        propagate_bin("VSET", argv[1], argl[1], argv[2], argl[2]);
         return out_status(o, "OK");
     }
     if (strcasecmp(cmd, "VSEARCH") == 0) {
@@ -1340,7 +1367,7 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
         if (topk > 32) topk = 32;
         float min_score = strtof(argv[2], NULL);
         kvs_vec_match_t matches[32];
-        int n = kvs_vector_search(argv[3], topk, min_score, matches, 32);
+        int n = kvs_vector_search(argv[3], argl[3], topk, min_score, matches, 32);
         if (n < 0) return out_error(o, "ERR invalid query vector");
         out_fmt(o, "*%d\r\n", n * 2);
         for (int i = 0; i < n; i++) {
@@ -1383,7 +1410,10 @@ static void kvs_execute(int argc, char **argv, int *argl, kvs_out_t *o) {
     if ((e = match_engine_cmd(cmd, "DEL")) >= 0) {
         if (argc != 2) return wrong_args(o, cmd);
         if (readonly_reject(o)) return;
-        if (e == KVS_DEFAULT_ENGINE) kvs_expire_del(argv[1]);
+        if (e == KVS_DEFAULT_ENGINE) {
+            kvs_expire_del(argv[1]);
+            kvs_vector_del(argv[1]);
+        }
         int ret = g_engines[e].del(argv[1]);
         if (ret == 1) return out_int(o, 0);
         if (ret < 0) return out_error(o, "ERR del failed");
