@@ -98,3 +98,28 @@ redis-cli -h 127.0.0.1 -p 2000 FLUSHALL
 # 3. 查看核心服务当前生效模型
 docker logs $(docker ps -q -f name=aichat_ai-chat-service) | grep "模型:"
 ```
+
+---
+
+## 向量检索性能基准（HyperKV vs FAISS / Milvus Lite / pgvector）
+
+> 压测代码与数据集位于 `vsearch_bench/`，与线上服务完全隔离（压测容器监听 `23000`，不触碰生产 `2000`）。
+
+### 测试口径
+
+| 项 | 设置 |
+|---|---|
+| 底库 | 10,000 条 × 512 维，随机单位向量（L2 归一化），落盘 `.npy`，四个引擎读取**同一份文件** |
+| 查询集 | 每场景 1,000 次。`HIT` = 底库打乱顺序的副本（相似度 1.0）；`MISS` = 独立随机向量（相似度 < 0.2） |
+| 检索方式 | 全部为精确扫描：FAISS `IndexFlatIP` / HyperKV 暴力余弦 / pgvector 不建索引顺序扫描 / Milvus `FLAT + IP` |
+| 参数 | `topk=1`、`threshold=0.85`、单线程、单连接串行（`pipeline=1`），预热 50 次后计时 |
+| 计时口径 | 仅统计查询循环总耗时，`QPS = 查询次数 / 总耗时`；字符串拼接、数组切片、类型转换均在计时外完成 |
+
+### 测试结果（QPS，越高越好）
+
+| 引擎 | HIT | MISS |
+|---|---:|---:|
+| FAISS（`IndexFlatIP`） | **80.2** | **76.3** |
+| **HyperKV（原生 `VSEARCH`）** | **77.3** | **71.7** |
+| Milvus Lite（`FLAT + IP`） | 14.7 | 15.5 |
+| pgvector（无索引） | 12.0 | 11.9 |
