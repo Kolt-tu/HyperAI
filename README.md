@@ -95,7 +95,7 @@ docker logs $(docker ps -q -f name=aichat_ai-chat-service) | grep "模型:"
 | 引擎 | 形态与路径 | HIT QPS | MISS QPS |
 |---|---|---:|---:|
 | FAISS（`IndexFlatIP`） | 进程内 C++ 库（无网络开销） | 1,801.4 | 1,918.1 |
-| **HyperKV（原生 `VSEARCH`）** | 独立服务（TCP + 二进制 `F32\0` + AVX2/FMA） | **815.7** | **732.1** |
+| **HyperKV（原生 `VSEARCH`）** | 独立服务（TCP + 二进制 `F32\0` + AVX2/FMA） | **945.8** | **931.2** |
 | Milvus Lite（`FLAT + IP`） | 嵌入式单机库 | 39.8 | 46.2 |
 | pgvector（无索引） | 独立数据库（TCP + `<#>` 顺序扫描） | 34.2 | 32.6 |
 
