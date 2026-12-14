@@ -84,25 +84,37 @@ docker logs $(docker ps -q -f name=aichat_ai-chat-service) | grep "模型:"
 
 ---
 
-## 向量检索性能基准（HyperKV vs FAISS / Milvus Lite / pgvector）
+## 性能基准测试
 
-> 压测代码与数据集位于 `vsearch_bench/`，与线上服务完全隔离（压测容器监听 `23000`，不触碰生产 `2000`）。
+> 测试环境：WSL2 Ubuntu（Intel Core i7-14650HX / NVIDIA RTX 5060 Laptop GPU 8GB），所有对比均在同机单线程、单连接串行（`batch=1`、`topk=1`、`threshold=0.85`）口径下完成。
 
-### 测试口径
+### 1. 向量检索引擎对比（HyperKV vs FAISS / Milvus Lite / pgvector）
 
-| 项 | 设置 |
-|---|---|
-| 底库 | 10,000 条 × 512 维，随机单位向量（L2 归一化），落盘 `.npy`，四个引擎读取**同一份文件** |
-| 查询集 | 每场景 1,000 次。`HIT` = 底库打乱顺序的副本（相似度 1.0）；`MISS` = 独立随机向量（相似度 < 0.2） |
-| 检索方式 | 全部为精确扫描：FAISS `IndexFlatIP` / HyperKV 暴力余弦 / pgvector 不建索引顺序扫描 / Milvus `FLAT + IP` |
-| 参数 | `topk=1`、`threshold=0.85`、单线程、单连接串行（`pipeline=1`），预热 50 次后计时 |
-| 计时口径 | 仅统计查询循环总耗时，`QPS = 查询次数 / 总耗时`；字符串拼接、数组切片、类型转换均在计时外完成 |
+- **口径**：10,000 条 × 512 维单位向量（L2 归一化），HIT / MISS 各 1,000 次精确扫描，预热 50 次后计时。
 
-### 测试结果（QPS，越高越好）
+| 引擎 | 形态与路径 | HIT QPS | MISS QPS |
+|---|---|---:|---:|
+| FAISS（`IndexFlatIP`） | 进程内 C++ 库（无网络开销） | 1,801.4 | 1,918.1 |
+| **HyperKV（原生 `VSEARCH`）** | 独立服务（TCP + 二进制 `F32\0` + AVX2/FMA） | **815.7** | **732.1** |
+| Milvus Lite（`FLAT + IP`） | 嵌入式单机库 | 39.8 | 46.2 |
+| pgvector（无索引） | 独立数据库（TCP + `<#>` 顺序扫描） | 34.2 | 32.6 |
 
-| 引擎 | HIT | MISS |
-|---|---:|---:|
-| FAISS（`IndexFlatIP`） | **80.2** | **76.3** |
-| **HyperKV（原生 `VSEARCH`）** | **77.3** | **71.7** |
-| Milvus Lite（`FLAT + IP`） | 14.7 | 15.5 |
-| pgvector（无索引） | 12.0 | 11.9 |
+### 2. CPU vs CUDA（FP32）端到端对比（1,000 次查询）
+
+- **向量生成**（`BAAI/bge-small-zh-v1.5`，512 维，统一 `zRPC` 协议，`batch=1`，1,000 次）：
+
+| 方案 | QPS |
+|---|---:|
+| 不用 CUDA（CPU FP32） | 128.88 |
+| 使用 CUDA（CUDA FP32） | **286.25** |
+
+- **向量匹配 Top-1**（512 维，统一 `RESP2 F32\0` 协议，阈值 `0.85`，HIT / MISS 各 1,000 次）：
+
+| 底库规模 | 方案 | HIT QPS | MISS QPS |
+|---|---|---:|---:|
+| 1,000 | 不用 CUDA（HyperKV CPU AVX2） | **3,958.3** | **2,867.6** |
+| 1,000 | 使用 CUDA（PyTorch CUDA FP32） | 1,728.7 | 1,787.5 |
+| 10,000 | 不用 CUDA（HyperKV CPU AVX2） | 926.4 | 923.5 |
+| 10,000 | 使用 CUDA（PyTorch CUDA FP32） | **1,345.0** | **1,470.5** |
+| 100,000 | 不用 CUDA（HyperKV CPU AVX2） | 99.7 | 103.1 |
+| 100,000 | 使用 CUDA（PyTorch CUDA FP32） | **781.6** | **837.5** |
