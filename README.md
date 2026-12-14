@@ -29,24 +29,7 @@
 
 ## 系统架构
 
-```text
-Browser (:7080 HyperAI Web UI)
-    │  HTTP NDJSON 平滑流式转发 + /api/stats
-    ▼
-ai-chat-backend (Go/Gin 网关: 限流 / CORS / 静态托管 / 漏桶平滑吐字)
-    │  gRPC Server-Streaming (:50055 + Bearer Metadata 鉴权)
-    ▼
-ai-chat-service (Go 核心对话引擎: 敏感词过滤 / 多轮追问判断 / Prometheus :8080)
-    ├── sensitive-filter (Go/gRPC/DFA 敏感词拦截 :50053)
-    ├── keywords-filter  (Go/gRPC/DFA 关键词异步提取 :50054)
-    └── cache-system     (核心对话引擎通过 gRPC :50056 对接 hyperkv-api)
-         └── hyperkv-api (Go gRPC :50056 + HTTP 探活 :8090，共享模块 zrpc/)
-              ├── kvstore       (HyperKV Master :2000/:2050 写缓存 + VSET 向量落盘 AOF)
-              ├── kvstore-slave (HyperKV Slave  :2000       全量/增量复制 + GET/VSEARCH 语义检索)
-              ├── embedding     (Python/zRPC + ONNX: bge-small-zh-v1.5 + 中英术语规范化 :3003)
-              ├── tokenizer     (Python/zRPC + tiktoken: 离线真实 Token 计数 :3002)
-              └── Public LLM API (HTTP/2 Keep-Alive 代理 OpenAI 兼容 SSE 流式大模型)
-```
+![HyperAI 系统架构图](docs/architecture.png)
 
 ---
 

@@ -56,6 +56,12 @@ func estimateSavedTokens(ctx context.Context, qa *hyperkvapi.CachedQA, question,
 	return total
 }
 
+func formatStatsLine(snap *hyperkvapi.StatsSnapshot) string {
+	totalTokens := snap.TokensConsumed + snap.TokensSaved
+	return fmt.Sprintf("\n> 📊 消耗总数量 **%d** tokens ｜ 累计节省 **%d** tokens（节省率 **%.1f%%**）",
+		totalTokens, snap.TokensSaved, snap.TokenSaveRate)
+}
+
 func formatCacheBadge(isSemantic bool, sim float32, latency time.Duration, savedNow int, snap *hyperkvapi.StatsSnapshot) string {
 	var header string
 	if isSemantic {
@@ -67,11 +73,11 @@ func formatCacheBadge(isSemantic bool, sim float32, latency time.Duration, saved
 	if ms < 1 {
 		ms = 1
 	}
+	base := fmt.Sprintf("\n\n---\n> %s ｜ 耗时 **%dms** ｜ 本次节省 **%d tokens**", header, ms, savedNow)
 	if snap != nil {
-		return fmt.Sprintf("\n\n---\n> %s ｜ 耗时 **%dms** ｜ 本次节省 **%d tokens**\n> 📊 累计消耗 **%d** tokens ｜ 累计节省 **%d** tokens（节省率 **%.1f%%**）",
-			header, ms, savedNow, snap.TokensConsumed, snap.TokensSaved, snap.TokenSaveRate)
+		return base + formatStatsLine(snap)
 	}
-	return fmt.Sprintf("\n\n---\n> %s ｜ 耗时 **%dms** ｜ 本次节省 **%d tokens**", header, ms, savedNow)
+	return base
 }
 
 func formatLLMBadge(thinkDur, ttft, total time.Duration, consumedNow int, snap *hyperkvapi.StatsSnapshot) string {
@@ -80,12 +86,11 @@ func formatLLMBadge(thinkDur, ttft, total time.Duration, consumedNow int, snap *
 	if thinkDur >= 500*time.Millisecond {
 		timing = fmt.Sprintf("思考 **%.1fs** · 首字 **%.2fs** · 总耗时 **%.2fs**", thinkDur.Seconds(), ttft.Seconds(), total.Seconds())
 	}
+	base := fmt.Sprintf("\n\n---\n> %s ｜ %s ｜ 本次消耗 **%d tokens**", header, timing, consumedNow)
 	if snap != nil {
-		return fmt.Sprintf("\n\n---\n> %s ｜ %s ｜ 本次消耗 **%d tokens**\n> 📊 累计消耗 **%d** tokens ｜ 累计节省 **%d** tokens（节省率 **%.1f%%**）",
-			header, timing, consumedNow, snap.TokensConsumed, snap.TokensSaved, snap.TokenSaveRate)
+		return base + formatStatsLine(snap)
 	}
-	return fmt.Sprintf("\n\n---\n> %s ｜ %s ｜ 本次消耗 **%d tokens**",
-		header, timing, consumedNow)
+	return base
 }
 
 func (s *chatService) saveTurnContextAsync(in *proto.ChatCompletionRequest, resultID string, currMsg openai.ChatCompletionMessage, currTokens int, replyContent, model string, ttl int) {
